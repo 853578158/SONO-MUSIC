@@ -1,0 +1,27 @@
+NeteaseCloudMusicApiEnhanced protocol implementation
+Source: https://github.com/NeteaseCloudMusicApiEnhanced/api-enhanced
+Reference: @neteasecloudmusicapienhanced/api 4.40.1 in Sono Electron.
+QR/login request parity reviewed on 2026-10-24 against upstream commit
+0260a8a5342f376346983de6250d50dba4746f7a (module/login_qr_*, user_account,
+util/option.js and util/request.js macOS profile and cookie handling).
+License: MIT (see licenses/NeteaseCloudMusicApi-MIT.txt).
+NeteaseCrypto.swift and NeteaseClient.swift translate the eapi, weapi and xeapi
+wire algorithms and endpoint definitions into native system cryptography and
+URLSession. No JavaScript, Node, unblock provider or API server is bundled.
+
+LDDC cloud QRC and KRC decoding and lyric requests
+Source: https://github.com/chenmozhijin/LDDC
+Revision: 84631e8cd011fcc3f71ca0ae017e2c9758958ffc
+Copyright (C) 2024-2025 沉默の金 <cmzj@cmzj.org>
+License: GPL-3.0-only (see licenses/LDDC-GPL-3.0.txt).
+Sono ported the cloud cipher and KRC payload decoding to Swift on 2026-11-23
+from LDDC/core/decryptor/{tripledes.py,__init__.py}, using packed round keys
+and retaining Sono's existing validation and decompression boundary.
+LyricProviders.swift adapts the QQ lyric request envelope and parameters and
+the Kugou signed lyric GET requests from LDDC/core/api/lyrics/{qm,kg}.py.
+Sono uses its existing anonymous transport, catalog matching and parser.
+
+QQMusicDecoder upstream referenced by LDDC
+Source: https://github.com/WXRIW/QQMusicDecoder
+Revision: 0837a3a1281e58f6db3e3e1dcb1d5441fb0ac268
+Copyright (c) 2023 WXRIW. MIT (see licenses/QQMusicDecoder-MIT.txt).

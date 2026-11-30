@@ -1,0 +1,560 @@
+{
+  "commit": "a0ebccce1a5e5cc2ad6ecb40d1628975e4a6377d",
+  "sourceFingerprints": {
+    "src/App.tsx": "947381063b73966686818005f2d84500583f1d1b37f6f0742ca219c53927ddea",
+    "src/components/RecordWall.tsx": "cc3f4bb5d5d1fbe764f1b0cd958f7a3557adf247c3fedec5212409b804768fc3",
+    "src/components/RecordCarousel.tsx": "e10f41e2597a18b4ebc41b10cb73114a96ed6b39536134fea6be2c479e709113",
+    "src/components/PlaylistStage.tsx": "ad030b796c4e987c96a9f4fff9d451def746c2fdd9560cf607a14720fbacc0b4",
+    "src/components/BrowseStage.tsx": "8fb4a0a843039a87cb9dba0d7e32812c6135dfbdda7e6da5bbbcdeaad7601cd7",
+    "src/components/PlaylistCapsule.tsx": "378289bfe8b53c888e2a431c93dd430cec64d22ce308806b3aea682a326176d6",
+    "src/components/SongSearch.tsx": "add834b71cf11edd19863887ef93325f3c260fd37a230da7ed565574c10ad878",
+    "src/components/TrackNavigation.tsx": "d5cc501439961bdce2fbace7250520c8ce35d8085c56fa8488401cfbc655b7e7",
+    "src/components/PlaybackBar.tsx": "a102d8025b2548592e9ff7fec8d6c259bd03ff42ed87ff60a1bad2570ad64f30",
+    "src/components/wall/PhotoTile.tsx": "62d11923e50c08455791710f77bfba08d2e44b70158c3e39cb7330de88fc3ac4",
+    "src/components/wall/ScrollingText.tsx": "4007f4ba6af147aa7afc4891490955891f08e8285bb95aff26b9b758a323d356",
+    "src/hooks/useLatticeWall.ts": "cf23a76b751a9d01160071b0b694e0b0988ee1b1ff363736fffd89ac3e231c0f",
+    "src/hooks/useLatticeGestures.ts": "e7fe2c51ab63ccb9ce2460910c4280f8ce3517ee467e0efd669c4606ffb9482e",
+    "src/hooks/usePhysicalStagger.ts": "ea0de84bbb02251f5493bce1d845ac8f4cd9b3424f71c1b5cd9da7c7b2a456eb",
+    "src/hooks/useWallHover.ts": "f53a349560746856ecea9729f20a08ea6ab1331be22eb6d677556874e101a1c0",
+    "src/hooks/useWallResources.ts": "4fe1fdfebe66006027374b9d3513a56ee35aeeea6e4391658324cd4870335519",
+    "src/hooks/useCoverQueue.ts": "a17e561515e7817bfc86f8a5f81977e00d7c78bd52e5f3ff2e5e4f1a363f0da9",
+    "src/hooks/usePlaylistSearch.ts": "1119bc5fe17f0c4329fb6f07d99ca86e544442b21a7bfe93b7a8047df0a9e4f0",
+    "src/hooks/useSongSearch.ts": "d086864eaf9df275241b6485153090ceed5017c07ded7e1f1af679566998f3c4",
+    "src/layout/wallScene.ts": "0fd1409b122c417905a3146e73b0cc10aa16c0d89fe5df60017fc71c4d2fab68",
+    "src/layout/finiteWall.ts": "0434787494702c0d5a0df9bbdacc484b80ea5094ed945c9db6f0d06ec4e1d85a",
+    "src/layout/searchWall.ts": "cd110d6d9fc76c8f298534c037daad53c7611652ca3d236ea7703ffded55439d",
+    "src/layout/searchCamera.ts": "d748da59ff012b894756de326adcd5487422a86a3d0d65694c0c7795deb0048c",
+    "src/layout/wallAssignment.ts": "d946ae7a2d36ceecb3e835b5c5e568967330555b97db004519eadbc834d14329",
+    "src/layout/carousel.ts": "9a1ac9b976b045ac7c77eef5e0400549d0df0665a87fca8197b99490c7081910",
+    "src/layout/carouselMotion.ts": "a4689ffbeed270e83496932eea609b0ebe66b653c10d12f1a8c2089c373785c4",
+    "src/services/playerSession.ts": "afb537888b53ae27c51e7122859ea0eff463473606a5e49cfff584ac454ae65c",
+    "src/services/layoutTransition.ts": "2f7958bd9b937e2c0b272fc7ca1edadb0594ec47de3dd7163e62943fe0d25c7d",
+    "src/services/wallTransition.ts": "c7927c1573d1b98966c64ee969a57971f6ab9504e02ac64438718f3dd32edb03",
+    "src/services/wallResources.ts": "a2db9c35488472aafd92ab0e443572fe24e313991365ad1e19365abadc8f6f9b",
+    "src/services/coverQueue.ts": "d876152936d89442fad8e0e92048ac1fe98dc77e028fa599cf20b34d92da2bd5",
+    "src/services/searchCovers.ts": "7b04fa5a3bbeb7d365a5c151c4e210a109f0373dbce699f2a6a5ba8dcfec43b4",
+    "src/services/playlistPreloader.ts": "2fbd5b29d78ce9699fc1fa9b6d958c17e9f45a8365e11bcaf68ab63499c2542f",
+    "src/services/coverMaskMotion.ts": "4b2b5faa45bed247bb14543115933d01a5225623989dd30c1398349d207a9240",
+    "src/styles/app.css": "fa89fc266b533f888c5f27eab3b3044ecc0e3482a373ade7ef0e2f46d354ba36",
+    "src/styles/wall.css": "ac1b45cd26d8a0cee58a626cc31db910bf03536056e20ea0e76f5a835156dbf1",
+    "src/styles/carousel.css": "4693719125ca85f776391fd50f40efc3327664f91719aa29bc9e6bd26aa8d8cd",
+    "src/styles/search.css": "caa27a37d4cf5abeba7a93972e7f976f1254d17946d5996e6bd508019a85e68e",
+    "src/styles/catalog.css": "a33f8f35062afb5edd4f4b507f0e504da4880b393caf16c896761b76f05dab42",
+    "src/styles/controls.css": "ce5a47d25ab83f50e0ca446245ef2d1f3c200fbcca4289b25a1e186999262335",
+    "electron/native/queueSwipe.mm": "c9f04414fa2b535261b13c557e99a8981653dff501799768f02a24f92c7622c1"
+  },
+  "rules": [
+    {
+      "id": "W01",
+      "trigger": "模板、少量歌曲与首屏",
+      "behavior": "按来源类型、歌曲数和视窗计算模板、槽位及初始中心，不能一律居中首曲",
+      "source": "src/layout/wallScene.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W02",
+      "trigger": "在线中心向外分配",
+      "behavior": "依账号、歌单和曲目信息确定槽位；分页补齐不改已有前缀",
+      "source": "src/layout/wallAssignment.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W03",
+      "trigger": "搜索／专辑圆形排布",
+      "behavior": "按稳定半径顺序铺开；相机按真实轮廓夹紧，不能使用空角外接矩形",
+      "source": "src/layout/searchCamera.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W04",
+      "trigger": "展开与拼块让位",
+      "behavior": "只展开选中实例；保持完整活动拼块与进入视窗的邻居",
+      "source": "src/hooks/useLatticeWall.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W05",
+      "trigger": "相机与边界",
+      "behavior": "560ms cubic-bezier(.22,.8,.24,1)；平移保持展开，首末边界逐项夹紧",
+      "source": "src/services/wallTransition.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W06",
+      "trigger": "拖动",
+      "behavior": "5pt 阈值；从呈现位置接管，拖动不触发点击；控件不打开拖动会话",
+      "source": "src/hooks/useLatticeGestures.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W07",
+      "trigger": "滚动",
+      "behavior": "Control 滚动不接管；像素／行／页单位规范化；主动浏览解除播放跟随",
+      "source": "src/hooks/useLatticeGestures.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W08",
+      "trigger": "方向键",
+      "behavior": "四方向按原版歌曲序列选择并循环，未选中时使用原版起点",
+      "source": "src/components/RecordWall.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W09",
+      "trigger": "选择与播放",
+      "behavior": "封面选择不自动播放；播放图标对当前同曲只切换播放；选中实例与播放身份分开",
+      "source": "src/components/RecordWall.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W10",
+      "trigger": "冷中心门控",
+      "behavior": "相机到达和封面就绪共同释放波次；先图后相机与先相机后图均覆盖",
+      "source": "src/services/wallTransition.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W11",
+      "trigger": "物理错峰",
+      "behavior": "0.2 起始缩放、460ms、按距离的120ms波次；靠近中心的边角为缩放原点",
+      "source": "src/hooks/usePhysicalStagger.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W12",
+      "trigger": "晚到封面",
+      "behavior": "只等待整波尚余的延迟，超过错峰点立即开始完整动画",
+      "source": "src/hooks/usePhysicalStagger.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W13",
+      "trigger": "返回缓存区域",
+      "behavior": "复用已解码图／预览，不重播初次入场；不把空黑卡当成已加载封面",
+      "source": "src/services/coverQueue.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W14",
+      "trigger": "悬停冻结",
+      "behavior": "转场中静止指针不反复切换卡片悬停，移动指针仍可更新",
+      "source": "src/hooks/useWallHover.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W15",
+      "trigger": "标题与歌手",
+      "behavior": "分别测量溢出；40pt/s、两端各1.2s；进入歌手行切换正在阅读的行",
+      "source": "src/components/wall/ScrollingText.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W16",
+      "trigger": "小卡片避让",
+      "behavior": "高度158pt以下，歌手区域优先于播放控件，控件有效透明度为2/3",
+      "source": "src/styles/wall.css",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "W17",
+      "trigger": "播放指示",
+      "behavior": "仅实际正在播放的非展开实例显示指示；暂停不保留脉冲",
+      "source": "src/components/wall/PhotoTile.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C01",
+      "trigger": "连续几何",
+      "behavior": "0.42间距、48°倾角、邻卡0.9缩放、4倍边长透视；拖动中不取整",
+      "source": "src/layout/carousel.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C02",
+      "trigger": "整张封面交接",
+      "behavior": "0.35—0.65分数段使用整卡层级渐变，不能切开图像或制造穿插",
+      "source": "src/layout/carousel.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C03",
+      "trigger": "可见半径",
+      "behavior": "替换边界位于视窗外，保留一整卡与保护槽",
+      "source": "src/layout/carousel.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C04",
+      "trigger": "滚轮原生适配",
+      "behavior": "普通滚轮乘40，精确增量不额外放大；匿名精确尾部0.25s内归原手势",
+      "source": "electron/native/queueSwipe.mm",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C05",
+      "trigger": "手势所有权",
+      "behavior": "序列、时间戳与手势ID拒绝重复／乱序／旧回调；视窗外开始不在中途取得控制权",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C06",
+      "trigger": "按帧合并",
+      "behavior": "每条增量先夹紧再合并，边界处同帧反向立即生效",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C07",
+      "trigger": "锁轴",
+      "behavior": "首次非零输入锁定主轴，之后跨轴噪声不能导致反向",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C08",
+      "trigger": "按住与惯性",
+      "behavior": "手指按住不收尾；抬指等待100ms；系统惯性完成后只吸附一次",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C09",
+      "trigger": "普通滚轮",
+      "behavior": "140ms静默期定义一个批次，新批次可换轴",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C10",
+      "trigger": "吸附",
+      "behavior": "240ms五次平滑曲线，起止速度与加速度为零；选中在完成时提交",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C11",
+      "trigger": "拖动与取消",
+      "behavior": "6pt阈值，最终增量不丢失；取消和重复释放只完成一次",
+      "source": "src/components/RecordCarousel.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C12",
+      "trigger": "点击与键盘",
+      "behavior": "中心点击播放／暂停，邻卡只居中；左右、Home、End使用尚未完成的目标作连续导航基准",
+      "source": "src/components/RecordCarousel.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C13",
+      "trigger": "中断",
+      "behavior": "新手势从最后绘制位置接管；导航、失焦、关闭封闭旧会话",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C14",
+      "trigger": "分页和缩放",
+      "behavior": "不重建控制器，不中断手势；待提交像素增量保持卡片单位位移",
+      "source": "src/layout/carouselMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "C15",
+      "trigger": "字幕与计数",
+      "behavior": "字幕跟随可见取整中心；全球搜索未结束时计数带+，其他来源不加",
+      "source": "src/components/RecordCarousel.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T01",
+      "trigger": "单一编排者",
+      "behavior": "来源与布局变更共用场景编排；忙碌场景 inert，不接收鼠标／滚轮／键盘动作",
+      "source": "src/components/PlaylistStage.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T02",
+      "trigger": "离开快照",
+      "behavior": "捕获当前呈现相机、中心、展开和跟随，不能用目的位置代替出发快照",
+      "source": "src/components/PlaylistStage.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T03",
+      "trigger": "共享中心资格",
+      "behavior": "同账号、同歌曲、实际展开居中、可见且已解码才可复用",
+      "source": "src/services/layoutTransition.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T04",
+      "trigger": "中心准备",
+      "behavior": "墙面切轮播先展开实际中心并等待几何落稳，再交接",
+      "source": "src/components/PlaylistStage.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T05",
+      "trigger": "墙面退入",
+      "behavior": "退场距离时序严格镜像入场；保持缩放原点和时长",
+      "source": "src/services/layoutTransition.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T06",
+      "trigger": "轮播退入",
+      "behavior": "380ms卡片运动、65ms错峰；来源切换含保护卡，布局切换只排可见卡",
+      "source": "src/services/layoutTransition.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T07",
+      "trigger": "遮罩",
+      "behavior": "1000ms连续透明度轨迹，返回使用倒放，不闪白／黑",
+      "source": "src/services/coverMaskMotion.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T08",
+      "trigger": "字幕保留",
+      "behavior": "同中心墙面返回连续保留字幕和跑马灯时钟；变更元数据按新内容交接",
+      "source": "src/services/layoutTransition.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "T09",
+      "trigger": "取消与迟到",
+      "behavior": "反复布局、缩放、新来源和迟到图片只能由当前代际收尾，不能复活旧图层",
+      "source": "src/components/PlaylistStage.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N01",
+      "trigger": "浏览历史",
+      "behavior": "根来源、push、catalog、replace、筛选返回遵循原版；祖先详情复用已有返回层",
+      "source": "src/services/playerSession.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N02",
+      "trigger": "布局返回",
+      "behavior": "同布局恢复相机与展开；跨布局保留歌曲并重新居中；零坐标是有效位置",
+      "source": "src/services/playerSession.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N03",
+      "trigger": "搜索表单",
+      "behavior": "草稿不等于提交；切换范围继承当前输入；空草稿不自行撤销已提交筛选",
+      "source": "src/components/SongSearch.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N04",
+      "trigger": "完整来源筛选",
+      "behavior": "歌单还在渐进加载时先补齐再筛选，失败保留当前页面并提示重试",
+      "source": "src/hooks/usePlaylistSearch.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N05",
+      "trigger": "联想与IME",
+      "behavior": "300ms防抖、上下键选择、200字限制；组合文字期间不发联想或提交",
+      "source": "src/components/SongSearch.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N06",
+      "trigger": "详情搜索形态",
+      "behavior": "详情默认实体胶囊＋独立展开搜索，离开或Escape收起；返回按钮独立存在",
+      "source": "src/components/SongSearch.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N07",
+      "trigger": "详情入口",
+      "behavior": "标题进入专辑；歌手先展开小卡再选择，多歌手面板沿封面定位；信息缺失不能误跳其他类型",
+      "source": "src/components/TrackNavigation.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N08",
+      "trigger": "快捷胶囊",
+      "behavior": "本地＋在线，最多10个可见来源，floor((height-240)/48)，总高visible*48+48",
+      "source": "src/components/PlaylistCapsule.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N09",
+      "trigger": "胶囊状态",
+      "behavior": "选中亮度、悬停提示、待加载及实际播放来源指示；抽屉／设置／目录管理时隐藏",
+      "source": "src/components/PlaylistCapsule.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N10",
+      "trigger": "启动来源",
+      "behavior": "恢复完成且用户未主动选来源时，才自动载入首个在线歌单",
+      "source": "src/App.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N11",
+      "trigger": "播放跟随",
+      "behavior": "浏览和播放队列独立；手动浏览解除跟随，控制台标题恢复来源并定位当前／目标歌曲",
+      "source": "src/services/playerSession.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N12",
+      "trigger": "失败恢复",
+      "behavior": "5首失败或30秒预算停止；失败间隔3秒；保留目标与失败标记，继续和重试入口分开",
+      "source": "src/services/playerSession.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N13",
+      "trigger": "失败点击",
+      "behavior": "已标记失败的卡片不直接重试；墙面控件禁用，轮播中心只展开；重试入口清理对应失败集",
+      "source": "src/services/playerSession.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "N14",
+      "trigger": "输入与焦点",
+      "behavior": "点击按下／抬起同目标才执行；Space抬起激活；键盘焦点与辅助功能调用同一业务动作",
+      "source": "src/components/wall/PhotoTile.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R01",
+      "trigger": "可见优先",
+      "behavior": "中心优先，其次可见、距离和稳定次序；共享请求只取消离开的消费者",
+      "source": "src/services/coverQueue.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R02",
+      "trigger": "分辨率",
+      "behavior": "按实际显示点数和Retina倍率请求向上尺寸档，不用低清缩略图替代最终高清",
+      "source": "src/services/coverQueue.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R03",
+      "trigger": "搜索首屏",
+      "behavior": "初次搜索先准备最多7张256px预览，最多等待3000ms；失败使用歌曲专属渐变",
+      "source": "src/services/searchCovers.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R04",
+      "trigger": "错误回退",
+      "behavior": "普通图片失败应用真实默认封面；搜索回退显露渐变；不重复请求损坏响应",
+      "source": "src/components/wall/PhotoTile.tsx",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R05",
+      "trigger": "字体排版",
+      "behavior": "墙面16/14pt、行高1.4、间距4*scale、展开边距28*scale；轮播24/20pt行高与16pt间隔",
+      "source": "src/styles/wall.css",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R06",
+      "trigger": "透明度与过渡",
+      "behavior": "链接0.72且悬停1；遮黑0.8/0.3/0.12；控件0.2s ease、遮黑0.36s ease",
+      "source": "src/styles/catalog.css",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R07",
+      "trigger": "公共视觉",
+      "behavior": "对应导航、胶囊、字幕、计数、失败层、进度与焦点逐状态对照，不能套默认系统外观",
+      "source": "src/styles/app.css",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R08",
+      "trigger": "减少动态",
+      "behavior": "关闭全部CSS动效、过渡、平滑滚动；原生各控制器和图层同步停用",
+      "source": "src/styles/app.css",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    },
+    {
+      "id": "R09",
+      "trigger": "有限资源",
+      "behavior": "原生有界缓存、后台解码、容器相机与增量成员保留；不复制Web运行时",
+      "source": "src/services/coverQueue.ts",
+      "cancelPolicy": "新来源、账号或场景代际失效后，旧完成不得改变当前页面",
+      "status": "open until linked evidence passes"
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+.build/
+build/
+.swiftpm/
+.DS_Store
+
+validation/tools/
+
+# Generated artwork caches stay on disk; source audio and evidence are tracked.
+validation/audio-fixtures/covers/
+validation/format-matrix/covers/
+__pycache__/
+*.pyc
