@@ -12,6 +12,12 @@ enum LyricsDockMetrics {
     // Leave only the visible track at the window edge when the dock is collapsed.
     static let expandedProgressTop = controlsHeight + (progressTargetHeight + progressHeight) / 2
     static let collapsedOffset = controlsHeight + (progressTargetHeight - progressHeight) / 2
+
+    static func metadataBottomInset(collapseProgress: CGFloat) -> CGFloat {
+        let expanded = expandedProgressTop + SonoDesktopTokens.Spacing.s8
+        let collapsed = SonoChromeMetrics.topInset + SonoDesktopTokens.Spacing.s8
+        return expanded + (collapsed - expanded) * collapseProgress
+    }
 }
 
 enum LyricsPageMode: String, CaseIterable {
@@ -58,6 +64,10 @@ struct LyricsPageLayout {
         previous ? size.height > size.width : size.height * 20 >= size.width * 21
     }
 
+    static func usesVerticalMetadata(size: CGSize, textLeft: CGFloat, previous: Bool) -> Bool {
+        textLeft < size.height * 0.78 + (previous ? 16 : 0)
+    }
+
     let stacked: Bool
     let artwork: CGRect
     let textCentering: CGFloat
@@ -77,14 +87,12 @@ struct LyricsPageLayout {
         let width = size.width, height = size.height
         stacked = Self.isStacked(size: size, previous: previous)
         let portrait = layoutProgress ?? (stacked ? 1 : 0)
-        let wide = CGFloat(LyricsArtworkProcessor.smooth(1.8, 2.2, Double(width / max(1, height))))
-        let normalSide = min(width * SonoDesktopTokens.LyricsCover.widthFraction,
-                             height * SonoDesktopTokens.LyricsCover.heightFraction)
-        let wideSide = Self.blend(normalSide, height, wide)
         let inset = Self.contentInset
         let columnGap = max(18, min(48, width * 0.035))
-        let column = max(0, (width - 2 * inset - columnGap) / 2)
-        let rightLeft = inset + column + columnGap
+        let existingTextLeft = (width + columnGap) / 2
+        let shiftProgress = min(1, max(0, (width - 800) / (1440 - 800)))
+        let standardTextLeft = Self.blend(existingTextLeft, width * 0.58, shiftProgress)
+        let standardTextWidth = max(0, width - inset - standardTextLeft)
         let fillsWindow = stacked && fill
         let sizes = Self.metadataSizes(height: height, classicProgress: 1)
         let metadataHeight = Self.metadataLineHeight(size: sizes.title, weight: SonoDesktopTokens.FontWeight.semibold)
@@ -96,8 +104,8 @@ struct LyricsPageLayout {
         let portraitHeight = max(0, min(height * 2 / 3, widthLimit, coverBudget))
         let portraitWidth = fillsWindow ? width : portraitHeight
         textCentering = portrait
-        textLeft = Self.blend(rightLeft, inset, portrait)
-        textWidth = Self.blend(column, width - inset * 2, portrait)
+        textLeft = Self.blend(standardTextLeft, inset, portrait)
+        textWidth = Self.blend(standardTextWidth, width - inset * 2, portrait)
         textTop = Self.blend(contentTop, portraitHeight + coverToTextGap, portrait)
 
         queueHeight = height * 0.60
@@ -107,9 +115,9 @@ struct LyricsPageLayout {
         let portraitCoverHeight = Self.blend(portraitHeight, smallSide, queueProgress)
         coverReveal = portrait * queueProgress
         artwork = CGRect(x: Self.blend(0, (width - portraitCoverWidth) / 2, portrait),
-                         y: Self.blend((height - wideSide) / 2, contentTop * queueProgress, portrait),
-                         width: Self.blend(wideSide, portraitCoverWidth, portrait),
-                         height: Self.blend(wideSide, portraitCoverHeight, portrait))
+                         y: contentTop * queueProgress * portrait,
+                         width: Self.blend(height, portraitCoverWidth, portrait),
+                         height: Self.blend(height, portraitCoverHeight, portrait))
     }
 }
 
@@ -141,6 +149,7 @@ struct LyricsPage<Controls: View>: View {
     let close: () -> Void
     @StateObject private var artwork = LyricsArtworkModel()
     @State private var wasStacked = false
+    @State private var wasVertical = false
     @AppStorage("lyricsPageMode", store: PerformanceEnvironment.defaults) private var preferredMode = LyricsPageMode.standard
     #if SONO_RELEASE_CANDIDATE
     private let coverFill = true
@@ -192,6 +201,10 @@ struct LyricsPage<Controls: View>: View {
             let mode = preferredMode.displayed(narrow: narrow)
             let classic = mode == .classic
             let lyricsOnly = mode == .lyrics
+            let standard = LyricsPageLayout(size: size, layoutProgress: 0)
+            let vertical = mode == .standard && LyricsPageLayout.usesVerticalMetadata(
+                size: size, textLeft: standard.textLeft, previous: wasVertical
+            )
             let queueOpen = session.queueOpen
             let collapsed = dockCollapsed && !(classic && queueOpen)
             LyricsPageMotion(queue: queueOpen ? 1 : 0, dock: collapsed ? 1 : 0, portrait: classic ? 1 : 0, lyricsOnly: lyricsOnly ? 1 : 0) { queue, dock, portrait, lyricsBlend in
@@ -229,27 +242,41 @@ struct LyricsPage<Controls: View>: View {
                         Color.clear.contentShape(Rectangle())
                             .onTapGesture { session.queueOpen = false }
                     }
-                    VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s0) {
-                        VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s8) {
-                            GeometryReader { titleGeometry in
-                                let title = track?.title ?? "选择一首音乐"
-                                let titleWidth = ceil(SonoTypography.width(title, size:titleSize, weight:SonoDesktopTokens.FontWeight.semibold))
-                                ConsoleReadingText(text:title,size:titleSize,weight:SonoDesktopTokens.FontWeight.semibold,color:ink.titleTransport)
-                                    .offset(x:max(0, titleGeometry.size.width - titleWidth) * centering / 2)
-                            }.frame(height:LyricsPageLayout.metadataLineHeight(size: titleSize, weight: SonoDesktopTokens.FontWeight.semibold))
-                            LyricsSongMetadata(track: track, size: artistSize, ink: ink, openAlbum: openAlbum, openArtist: openArtist, centering: centering)
-                                .frame(height:LyricsPageLayout.metadataLineHeight(size: artistSize))
-                        }.frame(maxWidth:.infinity,alignment:.leading).zIndex(1)
-                        NativeLyricsView(document:lyrics.document,revision:lyrics.documentRevision,status:lyrics.status,audio:session.audio,reduced:reduced,contrast:accessibilityContrast == .increased, ink:ink,presented: queue < 0.99, centering: centering, centerCurrentLine: mode != .standard, layoutMoving: portrait != (classic ? 1 : 0) || lyricsBlend != (lyricsOnly ? 1 : 0))
-                            .frame(maxHeight:.infinity)
-                        if let error = lyrics.error {
-                            Text(error).font(.caption).foregroundStyle(Color(nsColor:ink.secondary))
+                    if vertical {
+                        if let track {
+                            let metadataTop = contentTop + (titleSize - SonoDesktopTokens.FontSize.itemTitle) * 0.5
+                            let bottomInset = LyricsDockMetrics.metadataBottomInset(collapseProgress: dock)
+                            VerticalSongMetadata(track: track, height: max(0, size.height - metadataTop - bottomInset), ink: ink, openArtist: openArtist, openAlbum: openAlbum)
+                                .id(track.id)
+                                .offset(x: size.width - SonoChromeMetrics.horizontalInset - SonoChromeMetrics.buttonSize,
+                                        y: metadataTop)
+                                .opacity((1 - queue) * textOpacity)
+                                .allowsHitTesting(!queueOpen).accessibilityHidden(queueOpen)
                         }
+                    } else {
+                        VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s0) {
+                            VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s8) {
+                                GeometryReader { titleGeometry in
+                                    let title = track?.title ?? "选择一首音乐"
+                                    let titleWidth = ceil(SonoTypography.width(title, size:titleSize, weight:SonoDesktopTokens.FontWeight.semibold))
+                                    ConsoleReadingText(text:title,size:titleSize,weight:SonoDesktopTokens.FontWeight.semibold,color:ink.titleTransport)
+                                        .offset(x:max(0, titleGeometry.size.width - titleWidth) * centering / 2)
+                                }.frame(height:LyricsPageLayout.metadataLineHeight(size: titleSize, weight: SonoDesktopTokens.FontWeight.semibold))
+                                LyricsSongMetadata(track: track, size: artistSize, ink: ink, openAlbum: openAlbum, openArtist: openArtist, centering: centering)
+                                    .frame(height:LyricsPageLayout.metadataLineHeight(size: artistSize))
+                            }.frame(maxWidth:.infinity,alignment:.leading).zIndex(1)
+                            NativeLyricsView(document:lyrics.document,revision:lyrics.documentRevision,status:lyrics.status,audio:session.audio,reduced:reduced,contrast:accessibilityContrast == .increased, ink:ink,presented: queue < 0.99, centering: centering, centerCurrentLine: mode != .standard, layoutMoving: portrait != (classic ? 1 : 0) || lyricsBlend != (lyricsOnly ? 1 : 0))
+                                .frame(maxHeight:.infinity)
+                            if let error = lyrics.error {
+                                Text(error).font(.caption).foregroundStyle(Color(nsColor:ink.secondary))
+                            }
+                        }
+                        .frame(width: textWidth, height: max(0, size.height - textTop - dockHeight))
+                        .offset(x: textLeft, y: textTop)
+                        .opacity((1 - queue) * textOpacity * contentOpacity)
+                        .allowsHitTesting(!queueOpen).accessibilityHidden(queueOpen)
+
                     }
-                    .frame(width: textWidth, height: max(0, size.height - textTop - dockHeight))
-                    .offset(x: textLeft, y: textTop)
-                    .opacity((1 - queue) * textOpacity * contentOpacity)
-                    .allowsHitTesting(!queueOpen).accessibilityHidden(queueOpen)
 
                     if session.queueEditingAllowed {
                         let queueTop = LyricsPageLayout.blend(contentTop, layout.queueTop, portrait * (1 - lyricsBlend))
@@ -391,6 +418,7 @@ struct LyricsPage<Controls: View>: View {
             .animation(reduced ? .easeOut(duration:0.12) : .easeOut(duration:0.32),value:queueOpen)
             .animation(reduced ? nil : .timingCurve(0.25,0.1,0.25,1,duration:0.28),value:collapsed)
             .animation(reduced ? nil : .easeOut(duration:0.32),value:mode)
+            .onChange(of: vertical, initial: true) { _, value in wasVertical = value }
             .onChange(of: narrow, initial: true) { _, value in wasStacked = value }
             .onChange(of: track?.coverURL, initial: true) { _, url in artwork.load(url) }
         }

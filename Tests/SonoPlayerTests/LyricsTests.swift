@@ -766,16 +766,34 @@ func lyricsStaticTimingTests() throws {
     try check(availableLyricsHeight + 0.001 >= LyricsTimeline.compactViewportHeight)
     let wideClassic = LyricsPageLayout(size: CGSize(width: 1440, height: 650), fill: true, layoutProgress: 1)
     try check(wideClassic.artwork.size == compactClassic.artwork.size && wideClassic.artwork.midX == 720)
+    let artist = VerticalMetadataText.normalize("  譚詠麟 / 陳慧嫻 / 周慧敏 / 回春丹")
+    try check(artist == "譚詠麟 / 陳慧嫻 / 周慧敏 / 回春丹")
+    let expandedInset = LyricsDockMetrics.metadataBottomInset(collapseProgress: 0)
+    let collapsedInset = LyricsDockMetrics.metadataBottomInset(collapseProgress: 1)
+    let halfwayInset = LyricsDockMetrics.metadataBottomInset(collapseProgress: 0.5)
+    try check(expandedInset == 89 && collapsedInset == 44 && halfwayInset == 66.5)
+    let metadataBudget = VerticalSongMetadata.textBudget(height: 450, hasArtist: true, hasAlbum: true, dot: 2.56)
+    try check(abs(metadataBudget + 24 + 24 + 2.56 - 450) < 0.01)
     let minimum = LyricsPageLayout(size:CGSize(width:800,height:650))
     try check(LyricsPageLayout.contentInset == 68)
     try check(minimum.textLeft == 414 && minimum.textLeft + minimum.textWidth == 732)
-    try check(minimum.artwork == CGRect(x:0,y:117,width:416,height:416))
+    try check(minimum.artwork == CGRect(x:0,y:0,width:650,height:650))
+    try check(LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 800, height: 650), textLeft: minimum.textLeft, previous: false))
+    try check(LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 1000, height: 650), textLeft: 515, previous: true))
+    try check(!LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 1000, height: 650), textLeft: 515, previous: false))
     let queueOpen = LyricsPageLayout(size:CGSize(width:800,height:1050),contentTop:75,queueProgress:1)
     try check(queueOpen.textLeft == 68 && queueOpen.textWidth == 664)
     try check(queueOpen.queueHeight == 630 && queueOpen.artwork.minY == 75)
     try check(queueOpen.artwork.maxY + 16 == 1050 - LyricsDockMetrics.expandedProgressTop - 630)
-    let justWide = LyricsPageLayout(size:CGSize(width:1429,height:650)).artwork
-    try check(abs(justWide.width - 650) < 0.1 && justWide.minY > 0)
+    let intermediate = LyricsPageLayout(size: CGSize(width: 1120, height: 700))
+    try check(intermediate.artwork == CGRect(x: 0, y: 0, width: 700, height: 700))
+    try check(abs(intermediate.textLeft - 614.6) < 0.01)
+    try check(intermediate.textLeft + intermediate.textWidth == 1052)
+    let reference = LyricsPageLayout(size: CGSize(width: 1440, height: 900))
+    try check(reference.artwork == CGRect(x: 0, y: 0, width: 900, height: 900))
+    try check(abs(reference.textLeft - 835.2) < 0.01)
+    try check(reference.textLeft + reference.textWidth == 1372)
+    try check(!LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 1440, height: 900), textLeft: reference.textLeft, previous: true))
     let justBeforePortrait = LyricsPageLayout(size: CGSize(width: 800, height: 839), contentTop: 75)
     try check(!justBeforePortrait.stacked && justBeforePortrait.textTop == 75)
     let filledPortrait = LyricsPageLayout(size: CGSize(width: 800, height: 840), contentTop: 75, fill: true)
@@ -788,7 +806,7 @@ func lyricsStaticTimingTests() throws {
     try check(midpoint.textLeft < justBeforePortrait.textLeft && midpoint.textLeft > filledPortrait.textLeft)
     let queueMidpoint = LyricsPageLayout(size: CGSize(width: 800, height: 1050), contentTop: 75, queueProgress: 0.5)
     try check(queueMidpoint.coverRadius == 5 && queueOpen.coverRadius == 10)
-    try check(queueMidpoint.artwork.width > queueOpen.artwork.width && queueMidpoint.artwork.width < 700)
+    try check(queueMidpoint.artwork.width > queueOpen.artwork.width && queueMidpoint.artwork.width < 1050)
     try check(LyricsPageLayout(size: CGSize(width: 800, height: 650), queueProgress: 1).coverRadius == 0)
     let portraitEdges = LyricsArtworkProcessor.mask(side: 128, edges: .portrait)
     try check(pixel(portraitEdges, 64, 0)[3] == 255 && pixel(portraitEdges, 64, 127)[3] < 4)
@@ -814,7 +832,6 @@ func lyricsStaticTimingTests() throws {
     let tallPage = LyricsPageLayout(size:CGSize(width:800,height:1050))
     try check(tallPage.stacked && tallPage.artwork == CGRect(x:50,y:0,width:700,height:700))
     try check(LyricsPageLayout(size:CGSize(width:800,height:960)).stacked)
-    try check(LyricsPageLayout(size:CGSize(width:1429,height:650)).artwork.minY > 0)
     try check(LyricsPageLayout(size:CGSize(width:800,height:1400)).artwork.minX == 24)
     let centeredRows = LyricsTypesetter.shape("A centered lyric with several words",words:[],size:24,width:110,right:true,centered:true)
     try check(centeredRows.count > 1)
@@ -1575,4 +1592,42 @@ private final class LyricContractProtocol: URLProtocol, @unchecked Sendable {
         try check(document.wordTimed && document.lines.first?.text.hasPrefix("星") == true)
     }
     print("PASS QQ and Kugou request replay")
+}
+
+@MainActor
+func lyricsMetadataReadingTests() throws {
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 240, height: 320),
+                          styleMask: [.borderless], backing: .buffered, defer: false)
+    let view = ConsoleTextSurface.ReadingView(frame: NSRect(x: 10, y: 10, width: 32, height: 148))
+    window.contentView!.addSubview(view)
+    let text = "声生不息 · 家年华 第8期 完整专辑"
+    let measured = ceil(SonoTypography.width(text, size: 16))
+    view.clockwise = true
+    view.configure(text: text, size: 16, weight: .regular, color: .white,
+                   appearance: NSAppearance(named: .darkAqua)!, measuredWidth: measured,
+                   reduceMotion: false, highlightsOnHover: true, hoverColor: .white)
+    let root = view.layer!
+    let plane = root.sublayers!.first!
+    let label = plane.sublayers!.first as! CATextLayer
+    for length: CGFloat in [148, 190, 148] {
+        view.setFrameSize(CGSize(width: 32, height: length))
+        view.layoutSubtreeIfNeeded()
+        print("metadata viewport", length, view.bounds, root.bounds, plane.frame)
+        try check(plane.frame.equalTo(view.bounds))
+        try check(label.bounds.height < plane.bounds.height && label.frame.midY == plane.bounds.midY)
+        try check(label.frame.minX == 0 && label.frame.maxX == length && label.truncationMode == .end)
+        let point = view.convert(CGPoint(x: 16, y: length / 2), to: nil)
+        let event = NSEvent.mouseEvent(with: .mouseMoved, location: point, modifierFlags: [], timestamp: 0,
+            windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        view.mouseMoved(with: event)
+        let expected = CATextLayer()
+        SonoTextReading.update(expected, width: length, measured: measured, active: true)
+        let actualMotion = label.animation(forKey: "reading") as? CAKeyframeAnimation
+        let expectedMotion = expected.animation(forKey: "reading") as? CAKeyframeAnimation
+        try check(actualMotion != nil && actualMotion?.keyTimes == expectedMotion?.keyTimes)
+        try check(actualMotion?.duration == expectedMotion?.duration && label.frame.minX == 0)
+        view.mouseExited(with: event)
+        try check(label.animation(forKey: "reading") == nil && label.truncationMode == .end)
+    }
+    print("PASS rotated metadata viewport, hover motion and dock resize")
 }

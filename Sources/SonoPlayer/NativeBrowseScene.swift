@@ -2688,6 +2688,8 @@ final class BrowseCanvas: NSView {
         captionArtist.font = SonoTypography.native(size: SonoDesktopTokens.FontSize.body); captionArtist.fontSize = SonoDesktopTokens.FontSize.body
         if captionTrack != track || track == nil {
             captionTrack = track
+            caption.foregroundColor = SonoGeneratedColors.primaryText.sonoCGColor(in: effectiveAppearance)
+            captionArtist.foregroundColor = SonoGeneratedColors.queueSecondary.sonoCGColor(in: effectiveAppearance)
             caption.string = SonoTypography.line(track?.title ?? "正在读取歌曲信息", size: SonoDesktopTokens.FontSize.itemTitle, weight: SonoDesktopTokens.FontWeight.semibold, height: 24, color: NSColor(cgColor: SonoGeneratedColors.primaryText.sonoCGColor(in: effectiveAppearance))!)
             captionArtist.string = SonoTypography.line(track?.artist ?? "", size: SonoDesktopTokens.FontSize.body, height: 20, color: NSColor(cgColor: SonoGeneratedColors.queueSecondary.sonoCGColor(in: effectiveAppearance))!)
         }
@@ -2781,6 +2783,7 @@ final class BrowseCanvas: NSView {
         let value = NSMutableAttributedString(attributedString: current)
         let color = (artistHovered ? SonoGeneratedColors.primaryText : SonoGeneratedColors.queueSecondary).sonoResolved(in: effectiveAppearance)
         value.addAttribute(.foregroundColor, value: color, range: NSRange(location: 0, length: value.length))
+        captionArtist.foregroundColor = color.cgColor
         captionArtist.string = value
     }
     override func mouseExited(with event: NSEvent) {
