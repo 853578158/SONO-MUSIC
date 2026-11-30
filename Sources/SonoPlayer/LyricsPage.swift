@@ -65,7 +65,7 @@ struct LyricsPageLayout {
     }
 
     static func usesVerticalMetadata(size: CGSize, textLeft: CGFloat, previous: Bool) -> Bool {
-        textLeft < size.height * 0.78 + (previous ? 16 : 0)
+        size.width - contentInset - textLeft < 260 + (previous ? 16 : 0)
     }
 
     let stacked: Bool
@@ -83,6 +83,10 @@ struct LyricsPageLayout {
         start + (end - start) * progress
     }
 
+    var standardCoverInset: CGFloat {
+        max(0, artwork.maxX + 36 - textLeft) / 2
+    }
+
     @MainActor init(size: CGSize, contentTop: CGFloat = 0, queueProgress: CGFloat = 0, stacked previous: Bool = false, fill: Bool = false, layoutProgress: CGFloat? = nil) {
         let width = size.width, height = size.height
         stacked = Self.isStacked(size: size, previous: previous)
@@ -91,9 +95,11 @@ struct LyricsPageLayout {
         let columnGap = max(18, min(48, width * 0.035))
         let existingTextLeft = (width + columnGap) / 2
         let shiftProgress = min(1, max(0, (width - 800) / (1440 - 800)))
-        let standardTextLeft = Self.blend(existingTextLeft, width * 0.58, shiftProgress)
+        // Preserve the cover composition of the reference 1440 × 900 window.
+        let referenceTextLeft = height * (1440 * 0.58 / 900)
+        let standardTextLeft = min(max(0, width - inset), max(referenceTextLeft, Self.blend(existingTextLeft, width * 0.58, shiftProgress)))
         let standardTextWidth = max(0, width - inset - standardTextLeft)
-        let fillsWindow = stacked && fill
+        let fillsWindow = fill && (stacked || (layoutProgress != nil && height >= width))
         let sizes = Self.metadataSizes(height: height, classicProgress: 1)
         let metadataHeight = Self.metadataLineHeight(size: sizes.title, weight: SonoDesktopTokens.FontWeight.semibold)
             + Self.metadataLineHeight(size: sizes.artist) + SonoDesktopTokens.Spacing.s8
@@ -111,13 +117,14 @@ struct LyricsPageLayout {
         queueHeight = height * 0.60
         queueTop = height - LyricsDockMetrics.expandedProgressTop - queueHeight
         let smallSide = max(0, min(portraitHeight, queueTop - contentTop - 16))
+        let landscapeSide = fill ? min(width, height) : height
         let portraitCoverWidth = Self.blend(portraitWidth, smallSide, queueProgress)
         let portraitCoverHeight = Self.blend(portraitHeight, smallSide, queueProgress)
         coverReveal = portrait * queueProgress
         artwork = CGRect(x: Self.blend(0, (width - portraitCoverWidth) / 2, portrait),
                          y: contentTop * queueProgress * portrait,
-                         width: Self.blend(height, portraitCoverWidth, portrait),
-                         height: Self.blend(height, portraitCoverHeight, portrait))
+                         width: Self.blend(landscapeSide, portraitCoverWidth, portrait),
+                         height: Self.blend(landscapeSide, portraitCoverHeight, portrait))
     }
 }
 
@@ -201,14 +208,17 @@ struct LyricsPage<Controls: View>: View {
             let mode = preferredMode.displayed(narrow: narrow)
             let classic = mode == .classic
             let lyricsOnly = mode == .lyrics
-            let standard = LyricsPageLayout(size: size, layoutProgress: 0)
+            let automaticFill = preferredMode == .standard
+            let fill = coverFill || automaticFill
+            let standard = LyricsPageLayout(size: size, fill: fill, layoutProgress: 0)
             let vertical = mode == .standard && LyricsPageLayout.usesVerticalMetadata(
                 size: size, textLeft: standard.textLeft, previous: wasVertical
             )
             let queueOpen = session.queueOpen
             let collapsed = dockCollapsed && !(classic && queueOpen)
+            let isLightCover = artwork.analysis?.profile.light == 1
             LyricsPageMotion(queue: queueOpen ? 1 : 0, dock: collapsed ? 1 : 0, portrait: classic ? 1 : 0, lyricsOnly: lyricsOnly ? 1 : 0) { queue, dock, portrait, lyricsBlend in
-                let layout = LyricsPageLayout(size:size, contentTop:contentTop, queueProgress:reduced ? (queueOpen ? 1 : 0) : queue, stacked: narrow, fill: coverFill, layoutProgress: portrait)
+                let layout = LyricsPageLayout(size:size, contentTop:contentTop, queueProgress:reduced ? (queueOpen ? 1 : 0) : queue, stacked: narrow, fill: fill, layoutProgress: portrait)
                 #if SONO_RELEASE_CANDIDATE
                 let feather = LyricsCoverFeather(landscape: selectedEdges(stacked: false), portrait: selectedEdges(stacked: true), layoutProgress: portrait, reveal: layout.coverReveal)
                 #else
@@ -216,7 +226,12 @@ struct LyricsPage<Controls: View>: View {
                                                 portrait: session.lyricsCoverFade ? selectedEdges(stacked: true) : [],
                                                 layoutProgress: portrait, reveal: layout.coverReveal)
                 #endif
-                let artworkRect = layout.artwork
+                let standardHasLyricsColumn = !LyricsPageLayout.usesVerticalMetadata(size: size, textLeft: standard.textLeft, previous: wasVertical)
+                let coverInset = standardHasLyricsColumn && feather.landscape.contains(.right)
+                    ? standard.standardCoverInset * (1 - portrait) * (1 - lyricsBlend) : 0
+                let artworkRect = layout.artwork.offsetBy(dx: -coverInset, dy: 0)
+                let visibleArtworkRect = CGRect(x: artworkRect.minX, y: artworkRect.minY,
+                                                width: max(0, artworkRect.width - coverInset), height: artworkRect.height)
                 let centeredWidth = LyricsPageLayout.centeredLyricsWidth(for: size.width)
                 let textWidth = LyricsPageLayout.blend(layout.textWidth, centeredWidth, lyricsBlend)
                 let textLeft = LyricsPageLayout.blend(layout.textLeft, (size.width - centeredWidth) / 2, lyricsBlend)
@@ -226,14 +241,14 @@ struct LyricsPage<Controls: View>: View {
                 let progressInset = LyricsDockMetrics.expandedProgressTop - dock * LyricsDockMetrics.collapsedOffset
                 let dockHeight = LyricsPageLayout.blend(LyricsDockMetrics.height, progressInset, layout.textCentering)
                 let (titleSize, artistSize) = LyricsPageLayout.metadataSizes(height: size.height, classicProgress: portrait)
-                let isLightCover = artwork.analysis?.profile.light == 1
                 ZStack(alignment:.topLeading) {
-                    LyricsMetalBackground(analysis:artwork.analysis,artworkRect:lyricsOnly ? .zero : artworkRect, feather:feather.strengths, reduced:reduced, contrast:accessibilityContrast == .increased, backgroundDynamic:backgroundDynamic, musicMotion:.init(enabled:musicMotion,style:LyricsMusicMotionStyle(rawValue:motionStyle) ?? .balanced,strength:motionStrength), audio:session.audio, paletteStyle: lightPalette, textureStyle: textureAppearance, darkWebBackground: darkWebBackground, backgroundCanStart: backgroundCanStart) { light in
+                    LyricsMetalBackground(analysis:artwork.analysis,artworkRect:lyricsOnly ? .zero : visibleArtworkRect, feather:feather.strengths, reduced:reduced, contrast:accessibilityContrast == .increased, backgroundDynamic:backgroundDynamic, musicMotion:.init(enabled:musicMotion,style:LyricsMusicMotionStyle(rawValue:motionStyle) ?? .balanced,strength:motionStrength), audio:session.audio, paletteStyle: lightPalette, textureStyle: textureAppearance, darkWebBackground: darkWebBackground, backgroundCanStart: backgroundCanStart) { light in
                         presentedLight = light
                     }
                     .frame(width:size.width,height:size.height)
                     .animation(nil, value: size)
-                    LyricsArtworkView(model:artwork, size:artworkRect.size, feather:feather, cornerRadius:layout.coverRadius)
+                    LyricsArtworkView(model:artwork, size:artworkRect.size, feather:feather, cornerRadius:layout.coverRadius,
+                                      landscapeMaskWidth: visibleArtworkRect.width, anchoredFill: fill && queue == 0 && (automaticFill || narrow))
                         .frame(width:artworkRect.width,height:artworkRect.height)
                         .offset(x:artworkRect.minX,y:artworkRect.minY)
                         .opacity(1 - lyricsBlend)
@@ -242,8 +257,8 @@ struct LyricsPage<Controls: View>: View {
                         Color.clear.contentShape(Rectangle())
                             .onTapGesture { session.queueOpen = false }
                     }
-                    if vertical {
-                        if let track {
+                    ZStack(alignment: .topLeading) {
+                        if vertical, let track {
                             let metadataTop = contentTop + (titleSize - SonoDesktopTokens.FontSize.itemTitle) * 0.5
                             let bottomInset = LyricsDockMetrics.metadataBottomInset(collapseProgress: dock)
                             VerticalSongMetadata(track: track, height: max(0, size.height - metadataTop - bottomInset), ink: ink, openArtist: openArtist, openAlbum: openAlbum)
@@ -253,38 +268,45 @@ struct LyricsPage<Controls: View>: View {
                                 .opacity((1 - queue) * textOpacity)
                                 .allowsHitTesting(!queueOpen).accessibilityHidden(queueOpen)
                         }
-                    } else {
-                        VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s0) {
-                            VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s8) {
-                                GeometryReader { titleGeometry in
-                                    let title = track?.title ?? "选择一首音乐"
-                                    let titleWidth = ceil(SonoTypography.width(title, size:titleSize, weight:SonoDesktopTokens.FontWeight.semibold))
-                                    ConsoleReadingText(text:title,size:titleSize,weight:SonoDesktopTokens.FontWeight.semibold,color:ink.titleTransport)
-                                        .offset(x:max(0, titleGeometry.size.width - titleWidth) * centering / 2)
-                                }.frame(height:LyricsPageLayout.metadataLineHeight(size: titleSize, weight: SonoDesktopTokens.FontWeight.semibold))
-                                LyricsSongMetadata(track: track, size: artistSize, ink: ink, openAlbum: openAlbum, openArtist: openArtist, centering: centering)
-                                    .frame(height:LyricsPageLayout.metadataLineHeight(size: artistSize))
-                            }.frame(maxWidth:.infinity,alignment:.leading).zIndex(1)
-                            NativeLyricsView(document:lyrics.document,revision:lyrics.documentRevision,status:lyrics.status,audio:session.audio,reduced:reduced,contrast:accessibilityContrast == .increased, ink:ink,presented: queue < 0.99, centering: centering, centerCurrentLine: mode != .standard, layoutMoving: portrait != (classic ? 1 : 0) || lyricsBlend != (lyricsOnly ? 1 : 0))
-                                .frame(maxHeight:.infinity)
-                            if let error = lyrics.error {
-                                Text(error).font(.caption).foregroundStyle(Color(nsColor:ink.secondary))
-                            }
-                        }
-                        .frame(width: textWidth, height: max(0, size.height - textTop - dockHeight))
-                        .offset(x: textLeft, y: textTop)
-                        .opacity((1 - queue) * textOpacity * contentOpacity)
-                        .allowsHitTesting(!queueOpen).accessibilityHidden(queueOpen)
-
                     }
+                    .animation(reduced ? nil : .easeOut(duration: 0.2), value: vertical)
+                    ZStack {
+                        if !vertical {
+                            VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s0) {
+                                VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s8) {
+                                    GeometryReader { titleGeometry in
+                                        let title = track?.title ?? "选择一首音乐"
+                                        let titleWidth = ceil(SonoTypography.width(title, size:titleSize, weight:SonoDesktopTokens.FontWeight.semibold))
+                                        ConsoleReadingText(text:title,size:titleSize,weight:SonoDesktopTokens.FontWeight.semibold,color:ink.titleTransport)
+                                            .offset(x:max(0, titleGeometry.size.width - titleWidth) * centering / 2)
+                                    }.frame(height:LyricsPageLayout.metadataLineHeight(size: titleSize, weight: SonoDesktopTokens.FontWeight.semibold))
+                                    LyricsSongMetadata(track: track, size: artistSize, ink: ink, openAlbum: openAlbum, openArtist: openArtist, centering: centering)
+                                        .frame(height:LyricsPageLayout.metadataLineHeight(size: artistSize))
+                                }.frame(maxWidth:.infinity,alignment:.leading).zIndex(1)
+                                NativeLyricsView(document:lyrics.document,revision:lyrics.documentRevision,status:lyrics.status,audio:session.audio,reduced:reduced,contrast:accessibilityContrast == .increased, ink:ink,presented: queue < 0.99, centering: centering, centerCurrentLine: mode != .standard, layoutMoving: portrait != (classic ? 1 : 0) || lyricsBlend != (lyricsOnly ? 1 : 0))
+                                    .frame(maxHeight:.infinity)
+                                if let error = lyrics.error {
+                                    Text(error).font(.caption).foregroundStyle(Color(nsColor:ink.secondary))
+                                }
+                            }
+                            .frame(width: textWidth, height: max(0, size.height - textTop - dockHeight))
+                            .transition(reduced ? .opacity : .scale(scale: 0.86, anchor: .center).combined(with: .opacity))
+                            .opacity((1 - queue) * textOpacity * contentOpacity)
+                            .allowsHitTesting(!queueOpen).accessibilityHidden(queueOpen)
+                        }
+                    }
+                    .animation(reduced ? nil : .easeOut(duration: 0.2), value: vertical)
+                    .offset(x: textLeft, y: textTop)
 
                     if session.queueEditingAllowed {
                         let queueTop = LyricsPageLayout.blend(contentTop, layout.queueTop, portrait * (1 - lyricsBlend))
+                        let queueLeft = vertical ? min(textLeft, size.width / 2) : textLeft
+                        let queueWidth = textWidth + (textLeft - queueLeft)
                         let queueHeight = LyricsPageLayout.blend(max(0, size.height - contentTop - dockHeight), layout.queueHeight, portrait * (1 - lyricsBlend))
                         ZStack(alignment:.topLeading) {
                             QueueContent(session:session,state:queueState,scale:LyricsPageLayout.queueScale(for: size.width),embedded:true,visible:queueOpen)
-                                .frame(width:textWidth + 2 * QueueContent.rowContentInset,height:queueHeight,alignment:.top)
-                                .offset(x:textLeft - QueueContent.rowContentInset,y:queueTop + (!reduced ? (size.height - layout.queueTop) * (1 - queue) * portrait : 0))
+                                .frame(width:queueWidth + 2 * QueueContent.rowContentInset,height:queueHeight,alignment:.top)
+                                .offset(x:queueLeft - QueueContent.rowContentInset,y:queueTop + (!reduced ? (size.height - layout.queueTop) * (1 - queue) * portrait : 0))
                         }
                         .frame(width:size.width,height:max(0,size.height - dockHeight),alignment:.topLeading)
                         .clipped()
@@ -298,119 +320,6 @@ struct LyricsPage<Controls: View>: View {
                         .frame(width:size.width,height:LyricsDockMetrics.height)
                         .offset(y:max(0,size.height - LyricsDockMetrics.height))
                         .animation(nil, value: size)
-                    HStack {
-                        LyricsChromeButton(label: "退出歌词页", action: close) {
-                            SonoIcon(name: "icon-chevron-down", size: SonoDesktopTokens.SvgSize.s24)
-                        }
-                        Spacer()
-                        LyricsChromeButton(label: "歌词设置", action: { settings.toggle() }) {
-                            Image(systemName: "slider.horizontal.3")
-                                .font(.system(size: SonoDesktopTokens.SymbolSize.control))
-                                .foregroundStyle(Color(nsColor: ink.primary))
-                        }
-                            .popover(isPresented:$settings,arrowEdge:.bottom) {
-                                VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s16) {
-                                    SonoThemeSegments("模式", selection: Binding(
-                                        get: { mode },
-                                        set: { preferredMode = $0 }
-                                    ), options: LyricsPageMode.allCases, disabledReason: {
-                                        $0.isAvailable(narrow: narrow) ? nil : "当前尺寸无法使用该布局"
-                                    }) {
-                                        $0.title
-                                    }
-                                    .zIndex(1)
-                                    Divider()
-                                    Button { settings = false; choosing = true } label: {
-                                        HStack {
-                                            VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s4) {
-                                                Text("选择歌词")
-                                                Text(lyrics.source + (lyrics.document.wordTimed ? " · 逐字" : lyrics.document.lines.isEmpty ? "" : " · 逐句"))
-                                                    .font(.caption).foregroundStyle(.secondary)
-                                            }
-                                            Spacer()
-                                            Image(systemName:"chevron.right").foregroundStyle(.secondary)
-                                        }.contentShape(Rectangle())
-                                    }.buttonStyle(.plain)
-                                    Divider()
-                                    #if !SONO_RELEASE_CANDIDATE
-                                    if !lyricsOnly {
-                                        VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
-                                            Text("封面")
-                                            SonoThemeSegments("边缘效果", selection: $session.lyricsCoverFade, options: [false, true]) {
-                                                $0 ? "淡出边缘" : "硬边"
-                                            }
-                                            if session.lyricsCoverFade {
-                                                HStack {
-                                                    ForEach(LyricsCoverEdges.directions, id: \.self) { direction in
-                                                        Toggle(direction.title, isOn: Binding(
-                                                            get: { selectedEdges(stacked: classic).contains(direction) },
-                                                            set: { enabled in
-                                                                var edges = selectedEdges(stacked: classic)
-                                                                if enabled { edges.insert(direction) }
-                                                                else { edges.remove(direction) }
-                                                                session.lyricsCoverCustomEdges = edges
-                                                            }
-                                                        )).toggleStyle(.checkbox)
-                                                    }
-                                                }
-                                                if session.lyricsCoverCustomEdges != nil {
-                                                    Button("按布局自动") {
-                                                        session.lyricsCoverCustomEdges = nil
-                                                    }
-                                                    .font(.caption)
-                                                }
-                                            }
-                                            SonoThemeSegments("竖排封面尺寸", selection: $coverFill, options: [false, true]) {
-                                                $0 ? "填充到左右边缘" : "保持现状"
-                                            }
-                                        }
-                                        Divider()
-                                    }
-                                    #endif
-                                    if isLightCover || artwork.analysis?.textureArtwork != nil {
-                                        VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
-                                            Text("背景色")
-                                            HStack(spacing: SonoDesktopTokens.Spacing.s8) {
-                                                SonoThemeSegments("背景色", selection: Binding(
-                                                    get: { isLightCover ? lightPalette : (darkWebBackground ? .texture : .artwork) },
-                                                    set: { style in
-                                                        if isLightCover { paletteStyle = style.rawValue }
-                                                        else { darkWebBackground = style == .texture }
-                                                    }
-                                                ), options: LyricsLightPaletteStyle.allCases, showsLabel: false, title: \.title)
-                                                Toggle("自动匹配",isOn:$autoMatch).toggleStyle(.checkbox)
-                                            }
-                                            if isLightCover && lightPalette == .texture {
-                                                SonoThemeSegments("纹理效果", selection: Binding(
-                                                    get: { textureAppearance }, set: { textureStyle = $0.rawValue }
-                                                ), options: LyricsTextureStyle.allCases, showsLabel: false, title: \.title)
-                                                    .disabled(autoMatch)
-                                            }
-                                        }
-                                    }
-                                    SonoThemeSegments("背景动效", selection: $backgroundDynamic, options: [false, true]) { $0 ? "动态" : "静态" }
-                                    Toggle("随音乐律动",isOn:$musicMotion).toggleStyle(.switch).disabled(!backgroundDynamic)
-                                    #if !SONO_RELEASE_CANDIDATE
-                                    if backgroundDynamic && musicMotion {
-                                        SonoThemeSegments("律动风格", selection: $motionStyle, options: LyricsMusicMotionStyle.allCases.map(\.rawValue)) {
-                                            (LyricsMusicMotionStyle(rawValue: $0) ?? .balanced).title
-                                        }
-                                        VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s8) {
-                                            Text("律动强度")
-                                            Slider(value:$motionStrength,in:0...1).accessibilityLabel("律动强度")
-                                            HStack { Text("轻微"); Spacer(); Text("明显") }.font(.caption).foregroundStyle(.secondary)
-                                        }
-                                        Button("恢复默认") { motionStyle = LyricsMusicMotionStyle.balanced.rawValue; motionStrength = 0.5 }
-                                            .font(.caption)
-                                    }
-                                    #endif
-                                }.padding(SonoDesktopTokens.Spacing.s20).frame(width:320)
-                                    .transaction { $0.animation = nil }
-                            }
-                    }
-                    .environment(\.lyricsInk, ink)
-                    .padding(.horizontal, SonoChromeMetrics.horizontalInset)
-                    .padding(.top, SonoChromeMetrics.topInset)
                 }
                 .frame(width:size.width,height:size.height,alignment:.topLeading)
                 .environment(\.lyricsInk,ink)
@@ -418,6 +327,122 @@ struct LyricsPage<Controls: View>: View {
             .animation(reduced ? .easeOut(duration:0.12) : .easeOut(duration:0.32),value:queueOpen)
             .animation(reduced ? nil : .timingCurve(0.25,0.1,0.25,1,duration:0.28),value:collapsed)
             .animation(reduced ? nil : .easeOut(duration:0.32),value:mode)
+            .overlay(alignment: .topLeading) {
+                HStack {
+                    LyricsChromeButton(label: "退出歌词页", action: close) {
+                        SonoIcon(name: "icon-chevron-down", size: SonoDesktopTokens.SvgSize.s24)
+                    }
+                    Spacer()
+                    LyricsChromeButton(label: "歌词设置", action: { settings.toggle() }) {
+                        Image(systemName: "slider.horizontal.3")
+                            .font(.system(size: SonoDesktopTokens.SymbolSize.control))
+                            .foregroundStyle(Color(nsColor: ink.primary))
+                    }
+                        .popover(isPresented:$settings,arrowEdge:.bottom) {
+                            VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s16) {
+                                SonoThemeSegments("模式", selection: Binding(
+                                    get: { mode },
+                                    set: { preferredMode = $0 }
+                                ), options: LyricsPageMode.allCases, disabledReason: {
+                                    $0.isAvailable(narrow: narrow) ? nil : "当前尺寸无法使用该布局"
+                                }) {
+                                    $0.title
+                                }
+                                .zIndex(1)
+                                Divider()
+                                Button { settings = false; choosing = true } label: {
+                                    HStack {
+                                        VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s4) {
+                                            Text("选择歌词")
+                                            Text(lyrics.source + (lyrics.document.wordTimed ? " · 逐字" : lyrics.document.lines.isEmpty ? "" : " · 逐句"))
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }
+                                        Spacer()
+                                        Image(systemName:"chevron.right").foregroundStyle(.secondary)
+                                    }.contentShape(Rectangle())
+                                }.buttonStyle(.plain)
+                                Divider()
+                                #if !SONO_RELEASE_CANDIDATE
+                                if !lyricsOnly {
+                                    VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
+                                        Text("封面")
+                                        SonoThemeSegments("边缘效果", selection: $session.lyricsCoverFade, options: [false, true]) {
+                                            $0 ? "淡出边缘" : "硬边"
+                                        }
+                                        if session.lyricsCoverFade {
+                                            HStack {
+                                                ForEach(LyricsCoverEdges.directions, id: \.self) { direction in
+                                                    Toggle(direction.title, isOn: Binding(
+                                                        get: { selectedEdges(stacked: classic).contains(direction) },
+                                                        set: { enabled in
+                                                            var edges = selectedEdges(stacked: classic)
+                                                            if enabled { edges.insert(direction) }
+                                                            else { edges.remove(direction) }
+                                                            session.lyricsCoverCustomEdges = edges
+                                                        }
+                                                    )).toggleStyle(.checkbox)
+                                                }
+                                            }
+                                            if session.lyricsCoverCustomEdges != nil {
+                                                Button("按布局自动") {
+                                                    session.lyricsCoverCustomEdges = nil
+                                                }
+                                                .font(.caption)
+                                            }
+                                        }
+                                        SonoThemeSegments("竖排封面尺寸", selection: $coverFill, options: [false, true]) {
+                                            $0 ? "填充到左右边缘" : "保持现状"
+                                        }
+                                    }
+                                    Divider()
+                                }
+                                #endif
+                                if isLightCover || artwork.analysis?.textureArtwork != nil {
+                                    VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
+                                        Text("背景色")
+                                        HStack(spacing: SonoDesktopTokens.Spacing.s8) {
+                                            SonoThemeSegments("背景色", selection: Binding(
+                                                get: { isLightCover ? lightPalette : (darkWebBackground ? .texture : .artwork) },
+                                                set: { style in
+                                                    if isLightCover { paletteStyle = style.rawValue }
+                                                    else { darkWebBackground = style == .texture }
+                                                }
+                                            ), options: LyricsLightPaletteStyle.allCases, showsLabel: false, title: \.title)
+                                            Toggle("自动匹配",isOn:$autoMatch).toggleStyle(.checkbox)
+                                        }
+                                        if isLightCover && lightPalette == .texture {
+                                            SonoThemeSegments("纹理效果", selection: Binding(
+                                                get: { textureAppearance }, set: { textureStyle = $0.rawValue }
+                                            ), options: LyricsTextureStyle.allCases, showsLabel: false, title: \.title)
+                                                .disabled(autoMatch)
+                                        }
+                                    }
+                                }
+                                SonoThemeSegments("背景动效", selection: $backgroundDynamic, options: [false, true]) { $0 ? "动态" : "静态" }
+                                Toggle("随音乐律动",isOn:$musicMotion).toggleStyle(.switch).disabled(!backgroundDynamic)
+                                #if !SONO_RELEASE_CANDIDATE
+                                if backgroundDynamic && musicMotion {
+                                    SonoThemeSegments("律动风格", selection: $motionStyle, options: LyricsMusicMotionStyle.allCases.map(\.rawValue)) {
+                                        (LyricsMusicMotionStyle(rawValue: $0) ?? .balanced).title
+                                    }
+                                    VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s8) {
+                                        Text("律动强度")
+                                        Slider(value:$motionStrength,in:0...1).accessibilityLabel("律动强度")
+                                        HStack { Text("轻微"); Spacer(); Text("明显") }.font(.caption).foregroundStyle(.secondary)
+                                    }
+                                    Button("恢复默认") { motionStyle = LyricsMusicMotionStyle.balanced.rawValue; motionStrength = 0.5 }
+                                        .font(.caption)
+                                }
+                                #endif
+                            }.padding(SonoDesktopTokens.Spacing.s20).frame(width:320)
+                                .transaction { $0.animation = nil }
+                        }
+                }
+                .environment(\.lyricsInk, ink)
+                .padding(.horizontal, SonoChromeMetrics.horizontalInset)
+                .padding(.top, SonoChromeMetrics.topInset)
+                .frame(width: size.width, alignment: .topLeading)
+            }
             .onChange(of: vertical, initial: true) { _, value in wasVertical = value }
             .onChange(of: narrow, initial: true) { _, value in wasStacked = value }
             .onChange(of: track?.coverURL, initial: true) { _, url in artwork.load(url) }

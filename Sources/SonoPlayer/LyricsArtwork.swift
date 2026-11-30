@@ -95,14 +95,15 @@ enum LyricsArtworkProcessor {
         let t = min(1,max(0,(value-low)/(high-low)))
         return t*t*(3-2*t)
     }
-    static func mask(side:Int,blur:Bool = false,bright:Double = 0, featherLeft:Bool = false, edges: LyricsCoverEdges? = nil, overlay: Bool = false) -> CGImage {
+    static func mask(side:Int,blur:Bool = false,bright:Double = 0, featherLeft:Bool = false, edges: LyricsCoverEdges? = nil, overlay: Bool = false, widerRightEdge: Bool = false) -> CGImage {
         let edges = edges ?? (featherLeft ? .all : .standard)
         var pixels = [UInt8](repeating:0,count:side*side*4)
         for y in 0..<side { for x in 0..<side {
             let u = Double(x)/Double(side-1), v = Double(y)/Double(side-1)
             let q = pow(2*v-1,2)
             let start = 0.78-0.04*q, end = 1-0.015*q
-            let right = edges.contains(.right) ? 1-smooth(start,end,u) : 1
+            let rightStart = start - (widerRightEdge ? 0.04 : 0)
+            let right = edges.contains(.right) ? 1-smooth(rightStart,end,u) : 1
             let left = edges.contains(.left) ? 1-smooth(start,end,1-u) : 1
             let horizontal = min(right, left)
             let top = edges.contains(.top) ? smooth(0,0.28+0.04*bright,v) : 1
@@ -617,10 +618,25 @@ struct LyricsArtworkView: View {
     let size: CGSize
     let feather: LyricsCoverFeather
     let cornerRadius: CGFloat
-    @State private var masks: [LyricsCoverEdges: [CGImage]] = [:]
+    let landscapeMaskWidth: CGFloat
+    let anchoredFill: Bool
+    @State private var masks: [MaskKey: [CGImage]] = [:]
+
+    private struct MaskKey: Hashable {
+        let edges: LyricsCoverEdges
+        let widerRightEdge: Bool
+    }
+
+    private var landscapeKey: MaskKey {
+        MaskKey(edges: feather.landscape, widerRightEdge: feather.landscape.contains(.right))
+    }
+
+    private var portraitKey: MaskKey {
+        MaskKey(edges: feather.portrait, widerRightEdge: false)
+    }
 
     private struct MaskStyle: Equatable {
-        let edges: Set<LyricsCoverEdges>
+        let keys: Set<MaskKey>
         let bright: Float
     }
 
@@ -629,20 +645,24 @@ struct LyricsArtworkView: View {
         let landscape = feather.landscapeWeight
         let portrait = feather.portraitWeight
         let hardWeight = feather.reveal
-            + (masks[feather.landscape] == nil ? landscape : 0)
-            + (masks[feather.portrait] == nil ? portrait : 0)
-        return ZStack {
+            + (masks[landscapeKey] == nil ? landscape : 0)
+            + (masks[portraitKey] == nil ? portrait : 0)
+        return ZStack(alignment: .leading) {
             if !overlay, hardWeight > 0 {
                 Color.white.opacity(hardWeight)
             }
-            if landscape > 0, let mask = masks[feather.landscape]?[index] {
-                Image(decorative: mask, scale: 1).resizable().opacity(landscape).blendMode(.plusLighter)
+            if landscape > 0, let mask = masks[landscapeKey]?[index] {
+                // Keep more of the sharp artwork where the available right edge is shorter.
+                let overlayStrength = max(0, 1 - (size.width - landscapeMaskWidth) / 56)
+                Image(decorative: mask, scale: 1).resizable()
+                    .frame(width: landscapeMaskWidth, height: size.height)
+                    .opacity(landscape * (overlay ? overlayStrength : 1)).blendMode(.plusLighter)
             }
-            if portrait > 0, let mask = masks[feather.portrait]?[index] {
+            if portrait > 0, let mask = masks[portraitKey]?[index] {
                 Image(decorative: mask, scale: 1).resizable().opacity(portrait).blendMode(.plusLighter)
             }
         }
-        .frame(width: size.width, height: size.height)
+        .frame(width: size.width, height: size.height, alignment: .leading)
         .compositingGroup()
     }
 
@@ -658,7 +678,7 @@ struct LyricsArtworkView: View {
 
     var body: some View {
         let profile = model.analysis?.profile
-        let style = MaskStyle(edges: Set([feather.landscape, feather.portrait]).subtracting([[]]), bright: profile?.bright ?? 0)
+        let style = MaskStyle(keys: Set([landscapeKey, portraitKey].filter { !$0.edges.isEmpty }), bright: profile?.bright ?? 0)
         let source = model.result?.image
         let aspect = source.map { CGFloat($0.width) / CGFloat($0.height) } ?? 1
         let width = max(size.width, size.height * aspect)
@@ -667,7 +687,7 @@ struct LyricsArtworkView: View {
             ?? Image(nsImage: SonoAssets.image("local-default")!)
         let cover = image.resizable().scaledToFill()
             .frame(width: width, height: height)
-            .offset(x: (size.width - width) / 2, y: (size.height - height) * 0.1)
+            .offset(x: (size.width - width) / 2, y: anchoredFill ? 0 : (size.height - height) * 0.1)
         ZStack(alignment: .topLeading) {
             cover
             if (feather.landscapeWeight > 0 && !feather.landscape.isEmpty)
@@ -688,7 +708,7 @@ struct LyricsArtworkView: View {
         }
         .frame(width: size.width, height: size.height, alignment: .topLeading)
         .mask {
-            let width = feather.movingEdgeWidth
+            let width = anchoredFill ? 0 : feather.movingEdgeWidth
             blendedMask(overlay: false)
                 .mask {
                     if width > 0 {
@@ -701,10 +721,10 @@ struct LyricsArtworkView: View {
         }
         .clipShape(RoundedRectangle(cornerRadius: cornerRadius, style: .continuous))
         .onChange(of: style, initial: true) { _, style in
-            masks = Dictionary(uniqueKeysWithValues: style.edges.map { edges in
-                (edges, [
-                    LyricsArtworkProcessor.mask(side: 128, bright: Double(style.bright), edges: edges),
-                    LyricsArtworkProcessor.mask(side: 128, bright: Double(style.bright), edges: edges, overlay: true)
+            masks = Dictionary(uniqueKeysWithValues: style.keys.map { key in
+                (key, [
+                    LyricsArtworkProcessor.mask(side: 128, bright: Double(style.bright), edges: key.edges, widerRightEdge: key.widerRightEdge),
+                    LyricsArtworkProcessor.mask(side: 128, bright: Double(style.bright), edges: key.edges, overlay: true, widerRightEdge: key.widerRightEdge)
                 ])
             })
         }
