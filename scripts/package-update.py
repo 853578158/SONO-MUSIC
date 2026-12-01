@@ -7,7 +7,7 @@ from hashlib import sha256
 from pathlib import Path
 import plistlib
 import subprocess
-from tempfile import mkdtemp
+from create_install_image import create_install_image
 from urllib.parse import quote, urlsplit
 import xml.etree.ElementTree as ET
 
@@ -58,28 +58,7 @@ run("ditto", "-c", "-k", "--keepParent", app, archive)
 signature = run(args.sparkle_tools / "sign_update", "--account", args.key_account, "-p", archive, capture=True).strip()
 if len(base64.b64decode(signature, validate=True)) != 64:
     raise ValueError("Unexpected EdDSA signature")
-scratch = args.scratch_directory
-scratch.mkdir(parents=True, exist_ok=True)
-stage = Path(mkdtemp(prefix="sono-dmg-", dir=scratch))
-staged_app = stage / app.name
-run("ditto", app, staged_app)
-if list(stage.iterdir()) != [staged_app]:
-    raise ValueError("Unexpected disk image contents")
-run("python3", Path(__file__).with_name("check-candidate.py"), staged_app)
-run("hdiutil", "create", "-volname", "SONO MUSIC", "-srcfolder", stage, "-format", "UDZO", image)
-run("hdiutil", "verify", image)
-mount = Path(mkdtemp(prefix="sono-dmg-mount-", dir=scratch))
-run("hdiutil", "attach", "-readonly", "-nobrowse", "-mountpoint", mount, image)
-try:
-    mounted_app = mount / app.name
-    run("codesign", "--verify", "--deep", "--strict", mounted_app)
-    run("python3", Path(__file__).with_name("check-candidate.py"), mounted_app)
-    with (mounted_app / "Contents/Info.plist").open("rb") as stream:
-        mounted_info = plistlib.load(stream)
-    if any(mounted_info.get(key) != info.get(key) for key in ("CFBundleIdentifier", "CFBundleVersion", "CFBundleShortVersionString")):
-        raise ValueError("Mounted disk image application identity differs from candidate")
-finally:
-    run("hdiutil", "detach", mount)
+create_install_image(app, image, args.scratch_directory)
 
 sparkle = "http://www.andymatuschak.org/xml-namespaces/sparkle"
 ET.register_namespace("sparkle", sparkle)

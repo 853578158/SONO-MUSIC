@@ -33,3 +33,4 @@
 生产打包时在 package-update.py 的原参数后追加 `--draft-tag 'v1.12.8-(20)' --release-notes <已复核的公开发行说明>`（后续版本替换标签）。先安装并登录 GitHub CLI，确保 gh 在 PATH。脚本核对最终 ZIP、DMG、SHA256SUMS.txt 和生产 appcast，要求当前工作树干净且 HEAD 与已推送的发行标签一致。只创建草稿；正式公开由发布者确认。普通验收包沿用原命令。
 
 已生成的同一套附件可运行 `python3 scripts/draft-release.py <附件目录> <标签> <sign_update> <钥匙串渠道> --check-only`。完成隐私复核后，将 --check-only 替换为 --release-notes 和公开发行说明的路径即可创建草稿。若上传中断，先在 GitHub 检查同标签草稿及三个附件的完整性，再决定补传。公开后核对真实下载，再启用固定地址的 appcast。
+制作 DMG 的 Python 环境需安装 ds_store 1.3.1，用于保存访达窗口和图标布局。
