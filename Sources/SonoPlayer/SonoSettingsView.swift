@@ -23,7 +23,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .desktop: "桌面 窗口 尺寸 大小"
         case .lyrics: "歌词 自动 逐字 来源 QQ 网易"
         case .history: "播放历史 记录 保存 条数 上限 存储 路径"
-        case .about: "关于 软件版本 构建号 SONO MUSIC Version"
+        case .about: "关于 检查更新 软件版本 构建号 SONO MUSIC Version"
         }
     }
 }
@@ -37,8 +37,10 @@ struct SonoSettingsView: View {
     @Binding var appearance: SonoAppearance
     @Binding var glassDensity: SonoGlassDensity
     @Binding var theme: SonoTheme
+    @ObservedObject private var updater = SonoUpdater.shared
     @State private var selected = SettingsSection.appearance
     @State private var query = ""
+    @State private var releaseHistoryOpen = false
 
     private var matches: [SettingsSection] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -82,6 +84,8 @@ struct SonoSettingsView: View {
         .background(Color(nsColor: SonoGeneratedColors.settingsSurface))
         .clipShape(RoundedRectangle(cornerRadius: SonoDesktopTokens.Radius.window))
         .overlay(RoundedRectangle(cornerRadius: SonoDesktopTokens.Radius.window).strokeBorder(Color(nsColor: SonoGeneratedColors.interfaceBorder), lineWidth: SonoDesktopTokens.Border.standard))
+        .sheet(isPresented: $releaseHistoryOpen) { SonoReleaseHistoryPanel() }
+        .onAppear { if updater.hasUpdate { selected = .about } }
         .onChange(of: query) { _, _ in
             if !matches.contains(selected), let first = matches.first { selected = first }
         }
@@ -123,6 +127,10 @@ struct SonoSettingsView: View {
                         Image(systemName: section.icon).font(.system(size: SonoDesktopTokens.SymbolSize.compact)).sonoIconFrame(SonoDesktopTokens.IconFrame.s20).frame(width: 24, height: 24)
                         Text(section.rawValue)
                         Spacer(minLength: 0)
+                        if section == .about, updater.hasUpdate {
+                            Text("更新").foregroundStyle(SonoUpdater.blue)
+                                .padding(.trailing, SonoDesktopTokens.Spacing.s4)
+                        }
                     }.padding(SonoDesktopTokens.Spacing.s8).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(SettingsNavigationStyle(selected: selected == section))
@@ -159,6 +167,7 @@ struct SonoSettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity)
+            SonoUpdateActions(updater: updater, openHistory: { releaseHistoryOpen = true })
         case .wall:
             wallSettingsCard("浅色模式", lights: $wallLightLightsOn, info: $wallLightAlwaysShowInfo)
             wallSettingsCard("深色模式", lights: $wallDarkLightsOn, info: $wallDarkAlwaysShowInfo)

@@ -552,7 +552,14 @@ final class PlayerSession: ObservableObject {
         guard !sources.isEmpty else { applyScanResult(ScanResult()); return }
         scanning = true
         let sourceWarnings = refreshWarnings
-        let cache = PerformanceEnvironment.cacheDirectory(default: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("SonoPlayerMacOS/Artwork", isDirectory: true), subdirectory: "Artwork")
+        let cacheName = Bundle.main.bundleIdentifier == "app.sono.native.update-test"
+            ? "SonoPlayerMacOSUpdateTest" : "SonoPlayerMacOS"
+        let cache = PerformanceEnvironment.cacheDirectory(
+            default: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+                .appendingPathComponent(cacheName, isDirectory: true)
+                .appendingPathComponent("Artwork", isDirectory: true),
+            subdirectory: "Artwork"
+        )
         scan = Task { [weak self] in
             let worker = Task.detached(priority: .userInitiated) { try await LibraryScanner.scan(sources, cache: cache) }
             do {

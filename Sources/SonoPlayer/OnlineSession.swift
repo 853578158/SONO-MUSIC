@@ -547,22 +547,6 @@ final class OnlineSession: ObservableObject {
         guard !json["profile"]["userId"].string.isEmpty else { throw OnlineError.loginRequired }
         return OnlineAccount(id: json["profile"]["userId"].string, name: json["profile"]["nickname"].string, avatar: Self.suggestionArtwork(json["profile"]["avatarUrl"].string))
     }
-    func importElectronLogin() {
-        guard account == nil else { return }
-        cancelLogin(); accountLoading = true; notice = nil
-        let revision = accountRevision; let login = loginRevision
-        loginTask = Task { [weak self] in
-            guard let self else { return }
-            defer { if loginRevision == login { accountLoading = false } }
-            do {
-                let imported = try await Task.detached(priority: .userInitiated) { try ElectronLoginImport.read() }.value
-                try Task.checkCancellation(); guard revision == accountRevision, login == loginRevision else { return }
-                let profile = try await fetchAccount(imported)
-                try Task.checkCancellation(); guard revision == accountRevision, login == loginRevision else { return }
-                try await commitLogin(imported, profile: profile)
-            } catch { if !Task.isCancelled && revision == accountRevision && login == loginRevision { notice = "导入登录失败：" + error.localizedDescription } }
-        }
-    }
     func switchAccount(to id: String) {
         guard (activePlatform != .netease || id != account?.id), !accountLoading else { return }
         cancelLogin()

@@ -43,7 +43,7 @@ struct FolderStore {
     let url: URL
     init(url: URL? = nil) {
         let ordinary = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SonoPlayerMacOS", isDirectory: true)
+            .appendingPathComponent(Bundle.main.bundleIdentifier == "app.sono.native.update-test" ? "SonoPlayerMacOSUpdateTest" : "SonoPlayerMacOS", isDirectory: true)
         self.url = url ?? PerformanceEnvironment.applicationSupportDirectory(default: ordinary)
             .appendingPathComponent("folders-v1.json")
     }

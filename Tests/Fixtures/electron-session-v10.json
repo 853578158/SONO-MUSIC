@@ -1,6 +1,0 @@
-{
-  "producer": "Python hashlib PBKDF2 and OpenSSL AES-128-CBC; synthetic credential only",
-  "password": "synthetic-test-only-password",
-  "plaintext": "MUSIC_U=synthetic-test-only; __csrf=fixture",
-  "encryptedHex": "7631306d8408d13f075de68187cdd43713772448ec40ca253fcb486b7b8d68cce571fdc4549ee71aab2420958ef142071ee3b4"
-}

@@ -1,8 +1,10 @@
 """Check packaged bytes without displaying matched values."""
 import os
 from pathlib import Path
+import plistlib
 import re
 import sys
+import subprocess
 
 
 app = Path(sys.argv[1])
@@ -16,10 +18,19 @@ required = {
     contents / "MacOS/SonoPlayer",
     contents / "_CodeSignature/CodeResources",
     resources / "AppIcon.icns",
+    resources / "ReleaseHistory.json",
+    resources / "UpdateRecovery.txt",
     resources / "THIRD_PARTY_NOTICES.txt",
     resources / "Licenses/NeteaseCloudMusicApi-MIT.txt",
 }
 allowed_directories = {contents, *[path.parent for path in required], assets}
+with (contents / "Info.plist").open("rb") as stream:
+    updater_enabled = "SUFeedURL" in plistlib.load(stream)
+framework = contents / "Frameworks/Sparkle.framework"
+if updater_enabled:
+    allowed_directories.add(framework.parent)
+    required.add(framework / "Versions/B/Sparkle")
+    required.add(resources / "Licenses/Sparkle.txt")
 patterns = {
     "user directory": rb"/Users/[^/\s\x00]+/",
     "temporary build directory": rb"/(?:private/)?var/folders/",
@@ -29,15 +40,25 @@ patterns = {
 }
 home = os.fsencode(str(Path.home()) + "/")
 failed = False
-for path in sorted(app.rglob("*")):
+allowed_attributes = {"com.apple.provenance", "com.apple.quarantine"}
+for path in [app, *sorted(app.rglob("*"))]:
     relative = path.relative_to(app)
+    unexpected_attributes = set(subprocess.check_output(["xattr", "-s", path], text=True).splitlines()) - allowed_attributes
+    if unexpected_attributes:
+        print(f"Unexpected extended attributes: {relative}")
+        failed = True
+    if path == app:
+        continue
+    in_framework = updater_enabled and (path == framework or framework in path.parents)
     if path.is_symlink():
+        if in_framework and path != framework and path.resolve().is_relative_to(framework.resolve()) and path.exists():
+            continue
         print("Unexpected symbolic link in candidate")
         failed = True
         continue
-    if path.is_dir() and path in allowed_directories:
+    if path.is_dir() and (path in allowed_directories or in_framework):
         continue
-    if not path.is_file() or not (path in required or path.parent == assets and path.suffix == ".svg"):
+    if not path.is_file() or not (path in required or in_framework or path.parent == assets and path.suffix == ".svg"):
         print("Unexpected item in candidate")
         failed = True
         continue

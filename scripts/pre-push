@@ -1,0 +1,55 @@
+#!/usr/bin/env python3
+"""Inspect outgoing commits before pushing Sono sources."""
+import os
+import re
+import subprocess
+import sys
+
+
+def git(*args):
+    return subprocess.check_output(["git", *args])
+
+
+def blocked(ref):
+    return (ref == "refs/backup" or ref.startswith("refs/backup/")
+            or any(part.endswith(("_history", "-history")) for part in ref.split("/")))
+
+
+scanner = subprocess.run(["git", "config", "--get", "sono.gitleaks"],
+                         capture_output=True, text=True).stdout.strip() or "gitleaks"
+updates = [line.split() for line in sys.stdin]
+seen = set()
+ranges = []
+for source, tip, destination, old in updates:
+    if blocked(source) or blocked(destination):
+        sys.exit("Push rejected: private reference.")
+    if not tip.strip("0"):
+        continue
+    if not re.fullmatch(r"[0-9a-f]{40,64}", tip) or not re.fullmatch(r"[0-9a-f]{40,64}", old):
+        sys.exit("Invalid Git object ID.")
+    commit = git("rev-parse", "--verify", tip + "^{commit}").decode().strip()
+    revisions = commit
+    if old.strip("0") and subprocess.run(["git", "cat-file", "-e", old + "^{commit}"],
+                                         stderr=subprocess.DEVNULL).returncode == 0:
+        revisions = old + ".." + commit
+    ranges.append(revisions)
+    for oid in git("rev-list", revisions).splitlines():
+        if oid in seen:
+            continue
+        seen.add(oid)
+        paths = git("ls-tree", "-rz", "--name-only", oid).split(b"\0")
+        if any(p.startswith((b"docs/", b"validation/")) or p.split(b"/")[-1] == b"AGENTS.md"
+               or p in (b"docs", b"validation") for p in paths):
+            sys.exit("Push rejected: private path in outgoing history.")
+
+# Suppress scanner diagnostics that could include matched content.
+def scan(*args):
+    result = subprocess.run([scanner, *args, "--redact", "--no-banner"],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    if result.returncode:
+        sys.exit("Push rejected: Gitleaks detected a finding or could not finish.")
+
+
+scan("protect", "--staged")
+for revisions in ranges:
+    scan("git", "--log-opts=--full-history -m " + revisions, ".")

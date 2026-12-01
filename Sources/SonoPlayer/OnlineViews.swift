@@ -67,9 +67,6 @@ struct OnlineAccountPanel: View {
             if online.authentication == .offlineCache {
                 Button("重试恢复登录") { online.restore() }.disabled(online.accountLoading)
             }
-            if online.account == nil {
-                Button("从 Electron 版导入登录") { online.importElectronLogin() }.disabled(online.accountLoading)
-            }
             if let message = online.qqAccountNotice ?? online.notice {
                 Text(message).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }

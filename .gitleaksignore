@@ -1,0 +1,2 @@
+# Fixed third-party protocol HMAC constant in the initial source snapshot.
+8cd83bd5d4d403a5c20f35e328c0c3416e948a80:Sources/SonoPlayer/NeteaseCrypto.swift:generic-api-key:11

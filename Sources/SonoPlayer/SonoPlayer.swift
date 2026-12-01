@@ -350,6 +350,7 @@ private struct SonoToast: Identifiable {
 }
 
 struct SonoScene: View {
+    @ObservedObject private var updater = SonoUpdater.shared
     @Environment(\.colorScheme) private var colorScheme
     private let capsuleThickness = SonoChromeMetrics.buttonSize
     @ObservedObject var session: PlayerSession
@@ -512,6 +513,17 @@ struct SonoScene: View {
                 if !lyricsSettled {
                 if !browser.quickListOpen {
                 HStack(spacing: SonoDesktopTokens.Spacing.s12) {
+                    if updater.hasUpdate {
+                        Button { updater.panelOpen = true } label: {
+                            Image(systemName: "arrow.down.to.line.compact")
+                                .font(.system(size: SonoDesktopTokens.SymbolSize.control))
+                                .sonoIconFrame(SonoDesktopTokens.IconFrame.s24)
+                                .frame(width: SonoChromeMetrics.buttonSize, height: SonoChromeMetrics.buttonSize)
+                                .foregroundStyle(.white)
+                                .glassEffect(.regular.tint(SonoUpdater.blue.opacity(0.75)).interactive(), in: Circle())
+                        }
+                        .help("软件更新").accessibilityLabel("软件更新")
+                    }
                     HStack(spacing: SonoDesktopTokens.Spacing.s0) {
                         Button { browser.setLayout(browser.layout == .wall ? .carousel : .wall) } label: {
                             Group {
@@ -539,7 +551,7 @@ struct SonoScene: View {
                             .frame(width: 36, height: 36).chromeSurface()
                     }.buttonStyle(SonoQueueButtonStyle(normal: accountOpen ? (colorScheme == .light ? SonoGeneratedColors.queuePressedLight : SonoGeneratedColors.queuePressedDark) : SonoGeneratedColors.toolIcon, light: colorScheme == .light, active: !accountOpen)).help("用户信息").accessibilityLabel("用户信息")
                         .onHover { inside in (inside ? NSCursor.pointingHand : NSCursor.arrow).set() }
-                }.position(x: geometry.size.width - SonoChromeMetrics.horizontalInset - 66, y: topControlsY)
+                }.position(x: geometry.size.width - SonoChromeMetrics.horizontalInset - 66 - (updater.hasUpdate ? 24 : 0), y: topControlsY)
                 }
                 if !browser.quickListOpen && !session.sidebarOpen && !session.directoryManagerOpen && !session.settingsOpen {
                     capsule(height: geometry.size.height).frame(width: capsuleThickness).position(x: SonoChromeMetrics.horizontalInset + capsuleThickness / 2, y: geometry.size.height / 2)
@@ -664,6 +676,15 @@ struct SonoScene: View {
                 }
             }
                 .coordinateSpace(name: "sonoScene").foregroundStyle(Color(nsColor: SonoGeneratedColors.navigationText)).buttonStyle(ConsoleButtonStyle())
+                .sheet(isPresented: $updater.panelOpen, onDismiss: updater.panelDidClose) {
+                    SonoUpdatePanel(updater: updater).environment(\.sonoTheme, theme)
+                }
+                .alert("更新已准备好", isPresented: $updater.restartPrompt) {
+                    Button("立即重启") { updater.restart() }
+                    Button("稍后", role: .cancel) { updater.later() }
+                } message: {
+                    Text("你可以继续播放，退出 SONO MUSIC 时会完成安装。")
+                }
                 .onAppear {
                     browser.onInteraction = { browser.afterFocus = nil; session.stopFollowing() }
                     session.onDismissFloating = {
@@ -2081,6 +2102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.isReleasedWhenClosed = false; window.center(); window.makeKeyAndOrderFront(nil)
         self.window = window; window.session.restore(); window.session.online.restore()
         systemMedia = SystemMedia(session: window.session)
+        SonoUpdater.shared.start()
         installMenu(); NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true)
     }
     func applicationWillTerminate(_ notification: Notification) {

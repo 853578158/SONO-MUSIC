@@ -364,17 +364,6 @@ func onlineCryptoVectorsAndErrorStatuses() async throws {
     do { _ = try await client.request("/api/test"); throw CheckFailure.failed("corrupt response accepted") } catch OnlineError.protocolFailure { }
 }
 
-func electronImportIndependentFixture() throws {
-    struct Fixture: Decodable { let password: String; let plaintext: String; let encryptedHex: String }
-    let url = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent().appendingPathComponent("Fixtures/electron-session-v10.json")
-    let fixture = try JSONDecoder().decode(Fixture.self, from: Data(contentsOf: url))
-    try check(try ElectronLoginImport.decrypt(Data(hex: fixture.encryptedHex), password: Data(fixture.password.utf8)) == fixture.plaintext)
-    do { _ = try ElectronLoginImport.decrypt(Data(hex: fixture.encryptedHex), password: Data("wrong password".utf8)); throw CheckFailure.failed("wrong Safe Storage key accepted") }
-    catch OnlineError.protocolFailure { }
-    do { _ = try ElectronLoginImport.decrypt(Data("v99invalid".utf8), password: Data(fixture.password.utf8)); throw CheckFailure.failed("unknown cipher accepted") }
-    catch OnlineError.protocolFailure { }
-}
-
 @MainActor
 func onlineCacheOwnerIsolationAndRevalidation() async throws {
     let cache = OnlineCache(root: try temporaryDirectory())

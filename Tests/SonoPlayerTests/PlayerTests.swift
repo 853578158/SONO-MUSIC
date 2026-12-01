@@ -427,7 +427,6 @@ struct ValidationMain {
             try await onlineLogoutRejectsLatePages(); passed.append("logout invalidates in-flight page and account state")
             try await onlineResolutionCancellationAndFailurePreserveCurrent(); passed.append("audio resolution cancellation and permission failure retain current player")
             try onlinePersistenceSurvivesLocalScan(); passed.append("online paused restart, independent duplicate identities and local rescan isolation")
-            try electronImportIndependentFixture(); passed.append("Electron v10 migration matches independent OpenSSL fixture; wrong key and format rejected")
             try await onlineCacheOwnerIsolationAndRevalidation(); passed.append("online cache owner isolation and cached preview replaced by fresh response")
             try await onlineCredentialRestorePreservesPausedQueue(); passed.append("Keychain restore validates identity without clearing paused queue; logout clears test credential")
             try await directoryConfirmationAndHistorySettings(); passed.append("directory confirmation is atomic, empty scan retains library, history preference")

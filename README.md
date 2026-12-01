@@ -17,6 +17,12 @@ SONO MUSIC 是一款 macOS 原生音乐播放器，SwiftUI + AppKit + AVFoundati
 适用于搭载 Apple 芯片（M 系列）、运行 macOS 26.0 或更新版本的 Mac。安装播放器只需下载 DMG。
 开发者可以获取 [本版对应源码](https://github.com/853578158/SONO-MUSIC/releases/download/v1.12.8-(9)/SONO-MUSIC-1.12.8-build9-source.zip)，其他版本见[发行列表](https://github.com/853578158/SONO-MUSIC/releases)。
 
+## 应用内更新与恢复
+
+从构建 20 开始，可在「设置 → 关于」检查并安装更新。使用构建 9 或更早版本时，请从官方发行页下载新版 DMG，手动替换一次应用。
+
+检查或安装遇到问题时，请参阅[更新恢复](UpdateRecovery.txt)。
+
 ## 安装方式
 
 1. 双击下载好的 `SONO-MUSIC-1.12.8-preview-arm64.dmg`。
