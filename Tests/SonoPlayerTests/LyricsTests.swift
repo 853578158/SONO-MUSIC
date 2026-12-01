@@ -543,8 +543,12 @@ func lyricsSpectrumTests() throws {
     canvas.updateResumeAppearance(reduceTransparency: false)
 
     let window = NSWindow(contentRect:canvas.bounds,styleMask:[.titled],backing:.buffered,defer:false)
+    NSApplication.shared.setActivationPolicy(.regular)
+    window.center()
     window.contentView = canvas; window.makeKeyAndOrderFront(nil)
+    NSApp.activate(ignoringOtherApps: true)
     defer { canvas.stop(); window.orderOut(nil) }
+    try await waitUntil { window.occlusionState.contains(.visible) }
     func imageParents(_ layer:CALayer) -> [CALayer] {
         var result:[CALayer] = []
         if layer.sublayers?.contains(where:{ $0.contents != nil }) == true { result.append(layer) }
@@ -649,7 +653,7 @@ func lyricsSpectrumTests() throws {
     try check(!dots.isHidden)
     let lyricLayers = content.sublayers!.filter { $0 !== dots }.sorted { $0.frame.minY < $1.frame.minY }
     func inkBounds(_ text:String,layer:CALayer) -> CGRect {
-        let shaped = LyricsTypesetter.shape(text,words:[],size:LyricsTimeline.fontSize,width:canvas.bounds.width-48,right:false)
+        let shaped = LyricsTypesetter.shape(text,words:[],size:LyricsTimeline.fontSize,width:canvas.bounds.width,right:false)
         let bounds = shaped.reduce(CGRect.null) { bounds,line in
             let ink = CTLineGetImageBounds(line.line,nil)
             return bounds.union(CGRect(x:line.baseline.x+ink.minX,y:line.baseline.y-ink.maxY,width:ink.width,height:ink.height))
@@ -753,10 +757,8 @@ func lyricsStaticTimingTests() throws {
     try check(LyricsPageLayout.centeredLyricsWidth(for: 800) == 664)
     try check(LyricsPageLayout.centeredLyricsWidth(for: 1400) == 800)
     try check(LyricsPageMode.allCases.filter { $0.isAvailable(narrow: true) } == [.classic, .lyrics])
-    let defaultMetadata = LyricsPageLayout.metadataSizes(height: 900, classicProgress: 1)
-    let compactMetadata = LyricsPageLayout.metadataSizes(height: 650, classicProgress: 1)
-    try check(defaultMetadata.title == 32 && defaultMetadata.artist == 20)
-    try check(compactMetadata.title == 22 && compactMetadata.artist == 14)
+    let compactMetadata = LyricsPageLayout.metadataSizes
+    try check(compactMetadata.title == 32 && compactMetadata.artist == 20)
     let compactMetadataHeight = LyricsPageLayout.metadataLineHeight(size: compactMetadata.title, weight: SonoDesktopTokens.FontWeight.semibold)
         + LyricsPageLayout.metadataLineHeight(size: compactMetadata.artist) + SonoDesktopTokens.Spacing.s4
     let compactClassic = LyricsPageLayout(size: CGSize(width: 800, height: 650), fill: true, layoutProgress: 1)
@@ -778,9 +780,6 @@ func lyricsStaticTimingTests() throws {
     try check(LyricsPageLayout.contentInset == 68)
     try check(abs(minimum.textLeft - 603.2) < 0.001 && minimum.textLeft + minimum.textWidth == 732)
     try check(minimum.artwork == CGRect(x:0,y:0,width:650,height:650))
-    try check(LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 800, height: 650), textLeft: minimum.textLeft, previous: false))
-    try check(LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 1000, height: 650), textLeft: 665, previous: true))
-    try check(!LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 1000, height: 650), textLeft: 665, previous: false))
     let queueOpen = LyricsPageLayout(size:CGSize(width:800,height:1050),contentTop:75,queueProgress:1)
     try check(queueOpen.textLeft == 68 && queueOpen.textWidth == 664)
     try check(queueOpen.queueHeight == 630 && queueOpen.artwork.minY == 75)
@@ -793,10 +792,27 @@ func lyricsStaticTimingTests() throws {
     try check(reference.artwork == CGRect(x: 0, y: 0, width: 900, height: 900))
     try check(abs(reference.textLeft - 835.2) < 0.01)
     try check(reference.textLeft + reference.textWidth == 1372)
-    try check(!LyricsPageLayout.usesVerticalMetadata(size: CGSize(width: 1440, height: 900), textLeft: reference.textLeft, previous: true))
     let squeezed = LyricsPageLayout(size: CGSize(width: 1200, height: 900))
     try check(squeezed.standardCoverInset == reference.standardCoverInset && squeezed.textLeft == reference.textLeft)
     try check(abs(reference.textWidth - squeezed.textWidth - 240) < 0.001)
+    var metadataVisible = false
+    for (height, expected) in [(650,false),(689,false),(690,true),(700,true),(685,true),(682,false),(685,false),(650,false)] {
+        metadataVisible = LyricsPageLayout.showsBottomMetadata(height: CGFloat(height), previouslyVisible: metadataVisible)
+        try check(metadataVisible == expected)
+    }
+    let columnTextLeft: CGFloat = 660
+    for available in 259...277 {
+        let width = columnTextLeft + LyricsPageLayout.contentInset + CGFloat(available)
+        let state = LyricsPageLayout.resizePresentation(size: CGSize(width: width, height: 750), textLeft: columnTextLeft)
+        try check(state.text == (available >= 268 ? .column : .bottom))
+    }
+    let heights: [CGFloat] = [650, 725, 800, 840, 1047]
+    for height in heights + heights.reversed() {
+        let state = LyricsPageLayout.resizePresentation(size: CGSize(width: 800, height: height), textLeft: 660)
+        try check(state.text == .bottom)
+        let side = min(800, height)
+        try check(LyricsPageLayout.centeredCover(in: CGSize(width: 800, height: height)) == CGRect(x: (800 - side) / 2, y: 0, width: side, height: side))
+    }
     let justBeforePortrait = LyricsPageLayout(size: CGSize(width: 800, height: 839), contentTop: 75)
     try check(!justBeforePortrait.stacked && justBeforePortrait.textTop == 75)
     let filledPortrait = LyricsPageLayout(size: CGSize(width: 800, height: 840), contentTop: 75, fill: true)

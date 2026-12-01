@@ -70,6 +70,7 @@ struct ConsoleTextSurface: NSViewRepresentable {
         private var lineHeight: CGFloat = 0
         private var reduceMotion = false
         private var hovered = false
+        private var hoverTimer: Timer?
         private var textColor = NSColor.white
         private var colorAppearance = NSAppearance(named: .aqua)!
         private var highlightsOnHover = false
@@ -183,6 +184,23 @@ struct ConsoleTextSurface: NSViewRepresentable {
         private func setHovered(_ value: Bool) {
             guard hovered != value else { return }
             hovered = value
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+            if value {
+                // An ancestor can move the text away without generating a mouse exit.
+                let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+                    guard let self else { timer.invalidate(); return }
+                    MainActor.assumeIsolated {
+                        guard let window = self.window else { self.setHovered(false); return }
+                        let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                        if !self.visibleRect.contains(point) || !self.ownsPointer(point) {
+                            self.setHovered(false)
+                        }
+                    }
+                }
+                hoverTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
             CATransaction.begin(); CATransaction.setDisableActions(true)
             updateTextLayout()
             CATransaction.commit()

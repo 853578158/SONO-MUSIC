@@ -63,7 +63,9 @@ struct LyricsCoverFeather {
     let layoutProgress: CGFloat
     let reveal: CGFloat
 
-    var landscapeWeight: CGFloat { (1 - layoutProgress) * (1 - reveal) }
+    var centeredProgress: CGFloat = 0
+    var centeredWeight: CGFloat { centeredProgress * (1 - layoutProgress) * (1 - reveal) }
+    var landscapeWeight: CGFloat { (1 - centeredProgress) * (1 - layoutProgress) * (1 - reveal) }
     var portraitWeight: CGFloat { layoutProgress * (1 - reveal) }
 
     // Grow a feather inward from the moving boundary. Blending mask opacity
@@ -76,7 +78,7 @@ struct LyricsCoverFeather {
 
     var strengths: SIMD4<Float> {
         func strength(_ edge: LyricsCoverEdges) -> Float {
-            Float((landscape.contains(edge) ? landscapeWeight : 0) + (portrait.contains(edge) ? portraitWeight : 0))
+            Float((landscape.contains(edge) ? landscapeWeight : 0) + (portrait.contains(edge) ? portraitWeight : 0) + centeredWeight)
         }
         return SIMD4(strength(.top), strength(.bottom), strength(.left), strength(.right))
     }
@@ -631,6 +633,8 @@ struct LyricsArtworkView: View {
         MaskKey(edges: feather.landscape, widerRightEdge: feather.landscape.contains(.right))
     }
 
+    private let centeredKey = MaskKey(edges: .all, widerRightEdge: false)
+
     private var portraitKey: MaskKey {
         MaskKey(edges: feather.portrait, widerRightEdge: false)
     }
@@ -647,6 +651,7 @@ struct LyricsArtworkView: View {
         let hardWeight = feather.reveal
             + (masks[landscapeKey] == nil ? landscape : 0)
             + (masks[portraitKey] == nil ? portrait : 0)
+            + (masks[centeredKey] == nil ? feather.centeredWeight : 0)
         return ZStack(alignment: .leading) {
             if !overlay, hardWeight > 0 {
                 Color.white.opacity(hardWeight)
@@ -657,6 +662,9 @@ struct LyricsArtworkView: View {
                 Image(decorative: mask, scale: 1).resizable()
                     .frame(width: landscapeMaskWidth, height: size.height)
                     .opacity(landscape * (overlay ? overlayStrength : 1)).blendMode(.plusLighter)
+            }
+            if feather.centeredWeight > 0, let mask = masks[centeredKey]?[index] {
+                Image(decorative: mask, scale: 1).resizable().opacity(feather.centeredWeight).blendMode(.plusLighter)
             }
             if portrait > 0, let mask = masks[portraitKey]?[index] {
                 Image(decorative: mask, scale: 1).resizable().opacity(portrait).blendMode(.plusLighter)
@@ -678,7 +686,7 @@ struct LyricsArtworkView: View {
 
     var body: some View {
         let profile = model.analysis?.profile
-        let style = MaskStyle(keys: Set([landscapeKey, portraitKey].filter { !$0.edges.isEmpty }), bright: profile?.bright ?? 0)
+        let style = MaskStyle(keys: Set([landscapeKey, portraitKey, centeredKey].filter { !$0.edges.isEmpty }), bright: profile?.bright ?? 0)
         let source = model.result?.image
         let aspect = source.map { CGFloat($0.width) / CGFloat($0.height) } ?? 1
         let width = max(size.width, size.height * aspect)
@@ -690,7 +698,7 @@ struct LyricsArtworkView: View {
             .offset(x: (size.width - width) / 2, y: anchoredFill ? 0 : (size.height - height) * 0.1)
         ZStack(alignment: .topLeading) {
             cover
-            if (feather.landscapeWeight > 0 && !feather.landscape.isEmpty)
+            if feather.centeredWeight > 0 || (feather.landscapeWeight > 0 && !feather.landscape.isEmpty)
                 || (feather.portraitWeight > 0 && !feather.portrait.isEmpty) {
                 let base = profile?.base ?? SIMD3<Float>(repeating: 0.82)
                 Group {
