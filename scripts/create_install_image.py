@@ -22,7 +22,7 @@ def create_install_image(app, image, scratch):
         raise ValueError("Unexpected disk image contents")
     run("python3", Path(__file__).with_name("check-candidate.py"), staged_app)
     working_image = stage.with_suffix(".dmg")
-    run("hdiutil", "create", "-volname", "将 SONO 拖入右侧的应用程序文件夹", "-srcfolder", stage,
+    run("hdiutil", "create", "-volname", "SONO MUSIC", "-srcfolder", stage,
         "-size", "64m", "-format", "UDRW", working_image)
     mount = Path(mkdtemp(prefix="sono-dmg-mount-", dir=scratch))
     attached = plistlib.loads(subprocess.check_output(["hdiutil", "attach", "-plist", "-nobrowse", working_image]))
