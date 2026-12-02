@@ -1,13 +1,14 @@
-# SONO MUSIC
+<p align="center"># SONO MUSIC</p>
 
-A common music player / 一款普通的音乐播放器
+<p align="center">a common music player / 一款普通的音乐播放器</p>
 
-<img width="1920" height="1050" alt="image 410" src="https://github.com/user-attachments/assets/dd71b209-cf50-4ffa-b974-c28c20365d24" />
-<img width="1920" height="541" alt="Frame 427319676" src="https://github.com/user-attachments/assets/bc8c42cb-26d0-45a3-bb29-3a856df63c6d" />
-<img width="1920" height="1050" alt="image 417" src="https://github.com/user-attachments/assets/b1c3af87-d14a-4ddf-8f5b-2597cb9fa232" />
-<img width="1920" height="1050" alt="Frame 427319675" src="https://github.com/user-attachments/assets/d814d4c6-2ff9-4e92-8f4a-ddcd0d556961" />
-<img width="1920" height="1351" alt="5645655" src="https://github.com/user-attachments/assets/ecfc073f-bbdb-44de-b3fc-7deb8d0f9516" />
 
+<img width="1920" height="1351" alt="5645655" src="https://github.com/user-attachments/assets/c541f63f-f916-42d8-ba9a-d0da73dbdbb7" />
+<img width="1920" height="1050" alt="Frame 427319675" src="https://github.com/user-attachments/assets/05066297-08c7-4f0e-bf9b-274426aadec7" />
+<img width="1920" height="1050" alt="image 417" src="https://github.com/user-attachments/assets/57a9e857-54b3-46e9-93be-8d0cdc7f8431" />
+<img width="1920" height="541" alt="Frame 427319676" src="https://github.com/user-attachments/assets/3d313776-b282-4c63-86cd-de3cd126cb24" />
+<img width="1920" height="1050" alt="image 410" src="https://github.com/user-attachments/assets/a6d66112-bdbd-411a-8225-a8cf6095ea4f" />
+<img width="1920" height="526" alt="Frame 427319677" src="https://github.com/user-attachments/assets/dcd1ce02-1598-4f60-9e71-0a8f76300f8d" />
 
 ## 项目简介
 
