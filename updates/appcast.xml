@@ -3,17 +3,13 @@
   <channel>
     <title>SONO MUSIC</title>
     <item>
-      <title>1.12.8 (20)</title>
-      <sparkle:version>20</sparkle:version>
+      <title>1.12.8 (22)</title>
+      <sparkle:version>22</sparkle:version>
       <sparkle:shortVersionString>1.12.8</sparkle:shortVersionString>
       <sparkle:minimumSystemVersion>26.0</sparkle:minimumSystemVersion>
-      <description>新增
-• 支持在「设置 → 关于」检查、下载和安装更新。
-• 提供更新恢复帮助。
-
-优化
-• 移除 Electron 登录导入入口。</description>
-      <enclosure url="https://github.com/853578158/SONO-MUSIC/releases/download/v1.12.8-(20)/SONO-MUSIC-1.12.8-build20-preview-arm64.zip" type="application/octet-stream" length="4001594" sparkle:edSignature="fcJW3sI1xnTUo1MfNTKfr6K8/aIlDXrIKh6GCiMPWcF8TP8clCBNKQRr64yO++/EBCo7ZYwXJfF/XkRP1cy0Dw==" />
+      <description>优化
+• 标准歌词页随窗口宽窄调整封面与歌词布局，并为播放控制台预留空间。</description>
+      <enclosure url="https://github.com/853578158/SONO-MUSIC/releases/download/v1.12.8-(22)/SONO-MUSIC-1.12.8-build22-preview-arm64.zip" type="application/octet-stream" length="4022876" sparkle:edSignature="V3D7/rR5oIZCVLNzxBNK7Vo2TXNtG0y+IDDrtXY25W5TJJXXi3eMwny2lYQ695FkNu9lKNsxWMMjIumYU51KCg==" />
     </item>
   </channel>
 </rss>
