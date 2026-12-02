@@ -275,6 +275,7 @@ struct ValidationMain {
             if CommandLine.arguments.contains("--recommendation-tests") { try await dailyStyleRecommendationTests(); try await dailyRecommendationLateResponseTests(); try await recommendationTests(); try await recommendationRequestFailures(); try await recommendationPageIsolation(); try await personalFMRequestOwnership(); try personalFMQueueProtection(); try await personalFMPlaybackIntegration(); try await personalFMEntryAndLegacyCache(); try await personalFMInterleavingAndCancellation(); return }
             if CommandLine.arguments.contains("--performance-isolation-tests") { try await performanceIsolationTests(); return }
             if CommandLine.arguments.contains("--playback-locate-tests") { try await playbackLocatePreservesPlaylistOrder(); print("PASS playback locate preserves playlist order"); return }
+            if CommandLine.arguments.contains("--metadata-reading-tests") { try lyricsMetadataReadingTests(); return }
             if CommandLine.arguments.contains("--lyrics-cache-tests") { try await lyricsCacheOwnershipTests(); try await lyricsPreparationHandoffTests(); return }
             if CommandLine.arguments.contains("--session-prewarm-tests") { try await sessionAutomaticPrewarmTests(); return }
             if CommandLine.arguments.contains("--prewarm-tests") { try await prewarmPromotionTests(); return }

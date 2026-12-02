@@ -11,6 +11,7 @@ struct ConsoleReadingText: View {
     var action: (() -> Void)? = nil
     var highlightsOnHover = false
     var hoverColor: NSColor? = nil
+    var clockwise = false
     var scrollsOnHover = true
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
@@ -21,9 +22,9 @@ struct ConsoleReadingText: View {
         let measuredWidth = ceil(SonoTypography.width(text, size: size, weight: weight))
         ZStack {
             Color.clear
-            ConsoleTextSurface(text: text, size: size, weight: weight, color: color, colorScheme: appearance.colorScheme ?? colorScheme, colorSchemeContrast: colorSchemeContrast, measuredWidth: measuredWidth, reduceMotion: reduceMotion || !scrollsOnHover, action: action, highlightsOnHover: highlightsOnHover, hoverColor: hoverColor)
+            ConsoleTextSurface(clockwise: clockwise, text: text, size: size, weight: weight, color: color, colorScheme: appearance.colorScheme ?? colorScheme, colorSchemeContrast: colorSchemeContrast, measuredWidth: measuredWidth, reduceMotion: reduceMotion || !scrollsOnHover, action: action, highlightsOnHover: highlightsOnHover, hoverColor: hoverColor)
         }
-        .frame(maxWidth: measuredWidth, alignment: .leading)
+        .frame(maxWidth: clockwise ? nil : measuredWidth, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityRepresentation {
             if let action { Button(text, action: action) }
@@ -32,7 +33,8 @@ struct ConsoleReadingText: View {
     }
 }
 
-private struct ConsoleTextSurface: NSViewRepresentable {
+struct ConsoleTextSurface: NSViewRepresentable {
+    let clockwise: Bool
     let text: String
     let size: CGFloat
     let weight: Font.Weight
@@ -51,6 +53,7 @@ private struct ConsoleTextSurface: NSViewRepresentable {
         let name: NSAppearance.Name = colorScheme == .dark
             ? (colorSchemeContrast == .increased ? .accessibilityHighContrastDarkAqua : .darkAqua)
             : (colorSchemeContrast == .increased ? .accessibilityHighContrastAqua : .aqua)
+        view.clockwise = clockwise
         view.action = action
         view.window?.invalidateCursorRects(for: view)
         view.configure(text: text, size: size, weight: weight, color: color, appearance: NSAppearance(named: name)!, measuredWidth: measuredWidth, reduceMotion: reduceMotion, highlightsOnHover: highlightsOnHover, hoverColor: hoverColor)
@@ -60,11 +63,14 @@ private struct ConsoleTextSurface: NSViewRepresentable {
 
     final class ReadingView: NSView {
         var action: (() -> Void)?
+        var clockwise = false
+        private let readingPlane = CALayer()
         private let textLayer = CATextLayer()
         private var measured: CGFloat = 0
         private var lineHeight: CGFloat = 0
         private var reduceMotion = false
         private var hovered = false
+        private var hoverTimer: Timer?
         private var textColor = NSColor.white
         private var colorAppearance = NSAppearance(named: .aqua)!
         private var highlightsOnHover = false
@@ -82,7 +88,9 @@ private struct ConsoleTextSurface: NSViewRepresentable {
             layer?.masksToBounds = true
             textLayer.alignmentMode = .left
             textLayer.isWrapped = false
-            layer?.addSublayer(textLayer)
+            readingPlane.anchorPoint = .zero
+            layer?.addSublayer(readingPlane)
+            readingPlane.addSublayer(textLayer)
         }
         required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
@@ -176,6 +184,23 @@ private struct ConsoleTextSurface: NSViewRepresentable {
         private func setHovered(_ value: Bool) {
             guard hovered != value else { return }
             hovered = value
+            hoverTimer?.invalidate()
+            hoverTimer = nil
+            if value {
+                // An ancestor can move the text away without generating a mouse exit.
+                let timer = Timer(timeInterval: 0.1, repeats: true) { [weak self] timer in
+                    guard let self else { timer.invalidate(); return }
+                    MainActor.assumeIsolated {
+                        guard let window = self.window else { self.setHovered(false); return }
+                        let point = self.convert(window.mouseLocationOutsideOfEventStream, from: nil)
+                        if !self.visibleRect.contains(point) || !self.ownsPointer(point) {
+                            self.setHovered(false)
+                        }
+                    }
+                }
+                hoverTimer = timer
+                RunLoop.main.add(timer, forMode: .common)
+            }
             CATransaction.begin(); CATransaction.setDisableActions(true)
             updateTextLayout()
             CATransaction.commit()
@@ -194,9 +219,15 @@ private struct ConsoleTextSurface: NSViewRepresentable {
         private func updateTextLayout() {
             textLayer.foregroundColor = (hovered && highlightsOnHover ? hoverColor : textColor).sonoCGColor(in: colorAppearance)
             textLayer.contentsScale = window?.backingScaleFactor ?? 2
-            textLayer.bounds.size.height = max(bounds.height, lineHeight)
-            textLayer.position.y = bounds.height / 2
-            SonoTextReading.update(textLayer, width: bounds.width, measured: measured, active: hovered && !reduceMotion)
+            let viewport = clockwise ? CGSize(width: bounds.height, height: bounds.width) : bounds.size
+            readingPlane.bounds = CGRect(origin: .zero, size: viewport)
+            readingPlane.position = clockwise ? CGPoint(x: bounds.width, y: 0) : .zero
+            readingPlane.setAffineTransform(clockwise ? CGAffineTransform(a: 0, b: 1, c: -1, d: 0, tx: 0, ty: 0) : .identity)
+            // CATextLayer paints from the top of its bounds. Center the line box
+            // across the rotated column while keeping the full button hit area.
+            textLayer.bounds.size.height = clockwise ? lineHeight : max(viewport.height, lineHeight)
+            textLayer.position.y = viewport.height / 2
+            SonoTextReading.update(textLayer, width: viewport.width, measured: measured, active: hovered && !reduceMotion)
         }
     }
 }

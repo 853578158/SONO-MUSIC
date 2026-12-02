@@ -13,18 +13,21 @@ struct NativeLyricsView: NSViewRepresentable {
     var presented = true
     var centering: CGFloat = 0
     var centerCurrentLine = false
+    var typeProgress: CGFloat = 1
+    var resizingColumn = false
     var layoutMoving = false
     func makeNSView(context:Context) -> LyricsCanvas { LyricsCanvas() }
     func updateNSView(_ view:LyricsCanvas,context:Context) {
         view.setInk(ink)
         view.updateResumeAppearance(reduceTransparency: reduceTransparency)
         view.setPresented(presented)
-        view.configure(document,revision:revision,status:status,audio:audio,reduced:reduced,contrast:contrast,centering:centering,centerCurrentLine:centerCurrentLine,layoutMoving:layoutMoving)
+        view.configure(document,revision:revision,status:status,audio:audio,reduced:reduced,contrast:contrast,centering:centering,centerCurrentLine:centerCurrentLine,typeProgress:typeProgress,resizingColumn:resizingColumn,layoutMoving:layoutMoving)
     }
     static func dismantleNSView(_ view:LyricsCanvas,coordinator:()) { view.stop() }
 }
 
 @MainActor final class LyricsCanvas:NSView {
+    nonisolated static let leftOverhang: CGFloat = 16
     private struct Row { let lyric:LyricLine; var frame:CGRect; let text:[LyricTextRow]; let auxiliary:[LyricTextRow]; let inkBounds:CGRect; let right:Bool }
     @MainActor private final class ClusterLayers {
         let geometry:LyricCluster; let layer = CALayer(); let base = CALayer(); let lit = CALayer()
@@ -134,7 +137,13 @@ struct NativeLyricsView: NSViewRepresentable {
     private var settlingLayout = false
     private var diagnosticDocumentTrackID: String?
 
-    func configure(_ doc:LyricDocument,revision:UInt64,status:String,audio:PlaybackController,reduced:Bool,contrast:Bool,centering:CGFloat = 0,centerCurrentLine:Bool = false,layoutMoving:Bool = false) {
+    private var resizingColumn = false
+    private var requestedProgress: CGFloat = 1
+    private var typeProgress: CGFloat = 1
+    func configure(_ doc:LyricDocument,revision:UInt64,status:String,audio:PlaybackController,reduced:Bool,contrast:Bool,centering:CGFloat = 0,centerCurrentLine:Bool = false,typeProgress:CGFloat = 1,resizingColumn:Bool = false,layoutMoving:Bool = false) {
+        self.resizingColumn = resizingColumn
+        requestedProgress = typeProgress
+        if !inLiveResize && !resizingColumn && self.typeProgress != typeProgress { self.typeProgress = typeProgress; wrapWidth = 0; layoutSize = .zero }
         self.audio = audio
         let changedDocument = self.revision != revision
         if !changedDocument && layoutMoving && !self.layoutMoving {
@@ -202,6 +211,8 @@ struct NativeLyricsView: NSViewRepresentable {
 
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
+        if typeProgress != requestedProgress { typeProgress = requestedProgress; wrapWidth = 0; layoutSize = .zero }
+        rebuild()
         forceSample = true
         sample(dt: 0)
     }
@@ -231,10 +242,9 @@ struct NativeLyricsView: NSViewRepresentable {
     private func layoutViewport() {
         // Leave room for the Gaussian blur and animated glyphs while keeping
         // content coordinates aligned with the view's text and hit testing.
-        let leftOverhang: CGFloat = 16
         var drawingBounds = bounds
-        drawingBounds.origin.x -= leftOverhang
-        drawingBounds.size.width += leftOverhang
+        drawingBounds.origin.x -= Self.leftOverhang
+        drawingBounds.size.width += Self.leftOverhang
         viewportLayer.frame = drawingBounds
         viewportLayer.bounds = drawingBounds
         edgeMask.frame = drawingBounds
@@ -242,7 +252,7 @@ struct NativeLyricsView: NSViewRepresentable {
 
     private func rebuild() {
         let scale = window?.backingScaleFactor ?? 2
-        let width = layoutMoving && wrapWidth > 0 ? wrapWidth : max(1, bounds.width)
+        let width = (layoutMoving || resizingColumn || (inLiveResize && abs(bounds.width - wrapWidth) < 32)) && wrapWidth > 0 ? wrapWidth : max(1, bounds.width)
         guard presented, bounds.width > 0, layoutSize != bounds.size || layoutScale != scale || wrapWidth != width else { return }
         CATransaction.begin(); CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
@@ -259,27 +269,50 @@ struct NativeLyricsView: NSViewRepresentable {
             forceSample = forceSample || !layoutMoving
             return
         }
-        let focus = settlingLayout ? lockedLine ?? anchor : nil
+        let measurement = BrowseDiagnostics.shared.start()
+        defer { BrowseDiagnostics.shared.end("lyrics.fullTypeset", measurement) }
+        let focus = settlingLayout ? lockedLine ?? anchor : inLiveResize
+            ? anchor ?? activeLines(at: audio?.preciseTime() ?? 0).first { !rows[$0].lyric.background }
+            : nil
         let previousY = focus.flatMap { id in
             rows.indices.contains(id) ? focusY(rows[id], centering: centering) + rowShift(id) - layoutSize.height / 2 : nil
         }
+        let previousRows = wrapWidth > 0 && layoutScale == scale ? rows : []
         wrapWidth = width
         layoutSize = bounds.size; layoutScale = scale; accessibleIndices = []; setAccessibilityChildren([])
         for row in visibleRows.values { row.layer.removeFromSuperlayer() }; visibleRows = [:]; rows = []
         let isStatic = document.lines.isEmpty
         let lines = isStatic ? document.plain.components(separatedBy:.newlines).filter { !$0.isEmpty }.enumerated().map { LyricLine(id:$0.offset,start:0,end:0,words:[LyricWord(text:$0.element,start:0,end:0)]) } : document.lines
-        let size = LyricsTimeline.fontSize
+        let size = 20 + 12 * typeProgress
         var y:CGFloat = isStatic ? 30 : bounds.height/2
         // Voice alignment is independent of each run's writing direction.
         let primaryRTL = lines.first.map { first in
             LyricsTypesetter.shape(first.text,words:[],size:size,width:width,right:false).flatMap(\.clusters).first?.rtl == true
         } ?? false
-        for lyric in lines {
+        for (index, lyric) in lines.enumerated() {
+            if previousRows.indices.contains(index) {
+                var row = previousRows[index]
+                let expectedLines = [lyric.text, lyric.translation, lyric.romanization].filter { !$0.isEmpty }
+                let shapedLines = row.text + row.auxiliary
+                // A complete single-line field that still fits keeps its shaping at the new width.
+                if shapedLines.count == expectedLines.count,
+                   zip(shapedLines, expectedLines).allSatisfy({ shaped, source in
+                       let range = CTLineGetStringRange(shaped.line)
+                       return range.location == 0 && range.length == source.utf16.count
+                           && CTLineGetTypographicBounds(shaped.line, nil, nil, nil) <= Double(width)
+                   }) {
+                    row.frame.origin.y = y
+                    row.frame.size.width = width
+                    rows.append(row)
+                    y += row.frame.height
+                    continue
+                }
+            }
             let right = primaryRTL != (lyric.voice == "v2")
             let font = lyric.background ? SonoDesktopTokens.FontSize.sectionTitle : size
             let text = LyricsTypesetter.shape(lyric.text,words:lyric.words,size:font,width:width,right:false,regular:isStatic)
             var aux:[LyricTextRow] = [], localY = text.reduce(0) { $0 + $1.height } + LyricsTimeline.primaryToAuxiliaryGap
-            let auxiliarySize = lyric.background ? SonoDesktopTokens.FontSize.caption : SonoDesktopTokens.FontSize.body
+            let auxiliarySize = lyric.background ? SonoDesktopTokens.FontSize.caption : 12 + 2 * typeProgress
             for value in [lyric.translation, lyric.romanization] where !value.isEmpty {
                 let shaped = LyricsTypesetter.shape(value,words:[],size:auxiliarySize,width:width,right:false)
                 aux += shaped.map { line in
