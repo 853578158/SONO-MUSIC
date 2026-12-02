@@ -42,7 +42,6 @@ SONO MUSIC 是一款 macOS 原生音乐播放器。支持本地音频、网易�
 2. 将 **SONO MUSIC** 拖到「应用程序」文件夹，然后从访达打开它。
 3. 在播放器中选择本地音乐文件夹，即可浏览和播放。
 
-<img width="1920" height="526" alt="Frame 427319677" src="https://github.com/user-attachments/assets/4605b6df-1ebf-4360-8b47-768a1d7dc3b4" />
 
 **应用位于「下载」文件夹**
 
