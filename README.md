@@ -1,6 +1,15 @@
-<p align="center"># SONO MUSIC</p>
+<div align="center">
 
-<p align="center">a common music player / 一款普通的音乐播放器</p>
+# SONO MUSIC
+
+</div>
+
+<div align="center">
+
+a common music player / 一款普通的音乐播放器
+
+</div>
+
 
 
 <img width="1920" height="1351" alt="5645655" src="https://github.com/user-attachments/assets/c541f63f-f916-42d8-ba9a-d0da73dbdbb7" />
@@ -12,7 +21,7 @@
 
 ## 项目简介
 
-SONO MUSIC 是一款 macOS 原生音乐播放器，SwiftUI + AppKit + AVFoundation 实现，无 Node.js、Electron 或 WebView。支持本地音频、网易云、QQ音乐。
+SONO MUSIC 是一款 macOS 原生音乐播放器。支持本地音频、网易云、QQ音乐。
 
 ## 快速下载
 
