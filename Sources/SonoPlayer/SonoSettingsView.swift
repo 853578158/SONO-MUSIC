@@ -20,7 +20,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         switch self {
         case .wall: "照片墙 开灯 封面 歌曲信息 歌名 歌手"
         case .appearance: "外观 浅色 深色 跟随系统 主题色 粉 蓝 黑白 Liquid Glass 玻璃透明度 清透 标准 浓厚"
-        case .desktop: "桌面 窗口 尺寸 大小"
+        case .desktop: "桌面 窗口 尺寸 大小 菜单栏 播放控制 最小化 退出"
         case .lyrics: "歌词 自动 逐字 来源 QQ 网易"
         case .history: "播放历史 记录 保存 条数 上限 存储 路径"
         case .about: "关于 检查更新 软件版本 构建号 SONO MUSIC Version"
@@ -183,6 +183,13 @@ struct SonoSettingsView: View {
                 description("用于应用内保留玻璃材质的区域，设置面板始终使用实色。清透与标准使用 Apple 原生材质，浓厚在标准材质上增加暗色遮底。")
             }
         case .desktop:
+            card("菜单栏") {
+                Toggle("在菜单栏显示歌词与播放控制", isOn: $session.menuBarPlaybackEnabled)
+            }
+            card("关闭主窗口") {
+                Toggle("关闭时最小化窗口", isOn: $session.minimizeOnClose)
+                description("开启时最小化并继续播放，关闭此选项后再关闭主窗口会退出应用。")
+            }
             card("窗口尺寸") {
                 HStack {
                     Text("当前尺寸"); Spacer()

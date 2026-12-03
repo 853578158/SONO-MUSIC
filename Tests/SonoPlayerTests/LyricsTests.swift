@@ -527,28 +527,39 @@ func lyricsSpectrumTests() throws {
     for name in [NSAppearance.Name.aqua, .darkAqua] {
         let appearance = NSAppearance(named: name)!
         canvas.appearance = appearance
-        var ratio: Float = 0
-        appearance.performAsCurrentDrawingAppearance {
-            canvas.updateResumeAppearance(reduceTransparency: true)
-            let button = canvas.subviews.compactMap { $0 as? NSButton }.first!
-            let foreground = (button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor).usingColorSpace(.sRGB)!
-            let background = NSColor(cgColor: button.layer!.backgroundColor!)!.usingColorSpace(.sRGB)!
-            let a = LyricsColor.luminance(SIMD3<Float>(Float(foreground.redComponent), Float(foreground.greenComponent), Float(foreground.blueComponent)))
-            let b = LyricsColor.luminance(SIMD3<Float>(Float(background.redComponent), Float(background.greenComponent), Float(background.blueComponent)))
-            ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        canvas.updateResumeAppearance(reduceTransparency: true)
+        let button = canvas.subviews.compactMap { $0 as? NSButton }.first!
+        let foreground = (button.attributedTitle.attribute(.foregroundColor, at: 0, effectiveRange: nil) as! NSColor).sonoResolved(in: appearance)
+        let background = NSColor(cgColor: button.layer!.backgroundColor!)!.sonoResolved(in: appearance)
+        let alpha = Float(foreground.alphaComponent)
+        let fill = SIMD3(Float(background.redComponent), Float(background.greenComponent), Float(background.blueComponent))
+        let ink = SIMD3(Float(foreground.redComponent), Float(foreground.greenComponent), Float(foreground.blueComponent))
+        let a = LyricsColor.luminance(ink * alpha + fill * (1 - alpha))
+        let b = LyricsColor.luminance(fill)
+        let ratio = (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        guard background.alphaComponent == 1, ratio >= 4.5 else {
+            throw CheckFailure.failed("Resume button contrast in \(name.rawValue): \(ratio), background alpha \(background.alphaComponent)")
         }
-        try check(ratio >= 4.5)
     }
     canvas.appearance = nil
     canvas.updateResumeAppearance(reduceTransparency: false)
 
+    let app = NSApplication.shared
+    app.setActivationPolicy(.regular)
     let window = NSWindow(contentRect:canvas.bounds,styleMask:[.titled],backing:.buffered,defer:false)
-    NSApplication.shared.setActivationPolicy(.regular)
     window.center()
-    window.contentView = canvas; window.makeKeyAndOrderFront(nil)
-    NSApp.activate(ignoringOtherApps: true)
+    window.contentView = canvas
+    window.level = .floating
+    window.orderFrontRegardless()
+    window.makeKey()
+    app.activate()
     defer { canvas.stop(); window.orderOut(nil) }
-    try await waitUntil { window.occlusionState.contains(.visible) }
+    try await waitUntil {
+        while let event = app.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+            app.sendEvent(event)
+        }
+        return window.occlusionState.contains(.visible)
+    }
     func imageParents(_ layer:CALayer) -> [CALayer] {
         var result:[CALayer] = []
         if layer.sublayers?.contains(where:{ $0.contents != nil }) == true { result.append(layer) }
@@ -616,9 +627,8 @@ func lyricsSpectrumTests() throws {
     try check(litGlyphs().first === originalGlyph)
     let mid = originalGlyph.convert(originalGlyph.bounds, to: canvas.layer).origin
     try check(mid.x > origin.x && abs(mid.y - origin.y) < 0.01)
-    try check(litGlyphs().allSatisfy {
-        $0.sublayers?.last?.mask?.sublayers?.allSatisfy { $0.opacity == 1 } == true
-    })
+    let lockedLineMasks = litGlyphs().flatMap { $0.sublayers?.last?.mask?.sublayers ?? [] }
+    try check(!lockedLineMasks.isEmpty && lockedLineMasks.allSatisfy { $0.opacity == 1 })
     canvas.configure(transitionDocument, revision: 41, status: "", audio: audio, reduced: false, contrast: false,
                      centering: 1, centerCurrentLine: true)
     try check(litGlyphs().first !== originalGlyph && !litGlyphs().isEmpty)
@@ -626,13 +636,13 @@ func lyricsSpectrumTests() throws {
     audio.seek(3)
     canvas.configure(transitionDocument, revision: 41, status: "", audio: audio, reduced: true, contrast: false,
                      centering: 1, centerCurrentLine: true)
-    let timedGlyph = try litGlyphs().last.unwrap("Expected the last glyph of the active word")
+    let timedGlyph = try litGlyphs().last(where: { $0.sublayers?.last?.mask?.sublayers?.isEmpty == false }).unwrap("Expected a glyph with a timing mask in the active word")
     let timedPoint = timedGlyph.convert(CGPoint(x: timedGlyph.bounds.midX, y: timedGlyph.bounds.midY), to: canvas.layer)
     let timedHover = NSEvent.mouseEvent(with: .mouseMoved, location: canvas.convert(timedPoint, to: nil),
                                         modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
                                         context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
     canvas.mouseMoved(with: timedHover)
-    try check(timedGlyph.sublayers!.last!.mask!.sublayers!.last!.opacity == 0)
+    try check(timedGlyph.sublayers?.last?.mask?.sublayers?.last?.opacity == 0)
     try check(abs(timedGlyph.sublayers!.first!.opacity - Float(SonoGeneratedColors.lyricLightIdle.alphaComponent)) < 0.01)
     canvas.mouseExited(with: timedHover)
     canvas.setInk(LyricsInk())
@@ -718,7 +728,8 @@ func lyricsSpectrumTests() throws {
     canvas.configure(clickable,revision:6,status:"",audio:audio,reduced:true,contrast:false)
     click(clickRows[2])
     try check(abs(center(clickRows[2])-canvas.bounds.midY)<0.1)
-    print("PASS actual canvas: seek transforms, continuous coverage, RTL, accessibility, interlude spacing/collapse and animated lyric clicks")
+    let result = "PASS actual canvas: seek transforms, continuous coverage, RTL, accessibility, interlude spacing/collapse and animated lyric clicks"
+    try FileHandle.standardOutput.write(contentsOf: Data((result + "\n").utf8))
 }
 
 func lyricsStaticTimingTests() throws {

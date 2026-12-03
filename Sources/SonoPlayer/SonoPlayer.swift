@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import SwiftUI
 
@@ -364,13 +365,9 @@ struct SonoScene: View {
     @ViewState private var accountOpen = false
     @State private var accountRowOrder: [String] = []
     @ViewState private var addAccountOpen = false
-    @ViewState private var searchExpanded = false
-    @ViewState private var pendingCollectionSearch: String?
-    @ViewState private var searchCaretRequest = 0
+    @ViewState private var searchPresentation = SearchPresentation()
     @ViewState private var toasts: [SonoToast] = []
     @ViewState private var titleCapsuleVisible = false
-    @ViewState private var suggestionIndex = -1
-    @ViewState private var suggestionScrollIndex: Int?
     @ViewState private var capsuleTip: (id: String, title: String, y: CGFloat)?
     @ViewState private var artistChoice: LocalTrack?
     @ViewState private var artistChoiceClosing = false
@@ -386,7 +383,6 @@ struct SonoScene: View {
     @ViewState private var previousVolume = 0.65
     @StateObject private var queueState = QueuePresentationState()
     @ViewState private var selectedFolders: Set<UUID> = []
-    @ViewState private var searchFocused = false
     @State private var sourceWidth: CGFloat = 278
     @State private var collapsedPlaylistSections: Set<SourcePlaylistSection> = []
     @State private var collapsedLocalFolders: Set<UUID> = []
@@ -476,7 +472,7 @@ struct SonoScene: View {
                     maximumHeight: online.page?.kind.artistID != nil
                         ? min(72, max(36, categoryY - 18 * scale - SonoDesktopTokens.Spacing.s8 - SonoChromeMetrics.topInset)) : 72,
                     online: online,
-                    visible: !lyricsSettled && !searchExpanded && collectionPage && online.page?.kind.key == browser.sourceKey,
+                    visible: !lyricsSettled && !searchPresentation.expanded && collectionPage && online.page?.kind.key == browser.sourceKey,
                     presentationChanged: { titleCapsuleVisible = $0 })
                     .zIndex(1)
                 if !lyricsSettled && (!searchSuggestionsOpen || browser.quickListOpen) {
@@ -735,8 +731,8 @@ struct SonoScene: View {
                 }
                 .onChange(of: session.lyricsOpen, initial: true) { _, open in presentLyrics(open) }
                 .onChange(of: searchSuggestionsOpen) { _, open in if open { capsuleTip = nil; NSCursor.arrow.set() } }
-                .onChange(of: online.suggestions.map(\.id)) { _, _ in suggestionIndex = -1 }
-                .onChange(of: geometry.size.width) { _, width in if width < 900 && session.queueOpen { session.sidebarOpen = false } }
+                .onChange(of: online.suggestions.map(\.id)) { _, _ in searchPresentation.suggestionIndex = -1 }
+                .onChange(of: geometry.size.width) { _, width in session.windowPresentation.resize(width: width) }
                 .onChange(of: session.directoryManagerOpen) { _, open in if open { capsuleTip = nil; selectedFolders = session.activeFolderIDs } }
                 .onChange(of: session.sidebarOpen) { _, _ in capsuleTip = nil }
                 .onChange(of: session.settingsOpen) { _, _ in capsuleTip = nil }
@@ -780,8 +776,7 @@ struct SonoScene: View {
         .sheet(item: $favoriteRemoval) { track in
             SonoConfirmationDialog(title: "确认取消收藏该歌曲？", cancel: { favoriteRemoval = nil }) {
                 favoriteRemoval = nil
-                guard let id = track.online?.songID, online.favoriteIDs?.contains(id) == true else { return }
-                updateFavorite(id)
+                updateFavorite(track, liked: false)
             }
         }
         .alert("从歌单中删除", isPresented: $confirmsSongRemoval, presenting: songRemoval) { removal in
@@ -833,23 +828,35 @@ struct SonoScene: View {
         }
     }
 
-    private func updateFavorite(_ id: String) {
+    private func updateFavorite(_ track: LocalTrack, liked: Bool) {
+        let owner = online.account?.id
         Task {
-            if let message = await online.toggleFavorite(id) { showToast(message, from: .song) }
+            if let message = await online.setFavorite(track, liked: liked, owner: owner) {
+                showToast(message, from: .song)
+            }
         }
     }
 
     private func songActions(_ track: LocalTrack) -> [SongAction] {
-        guard let id = track.online?.songID else { return [] }
+        guard track.online != nil else { return [] }
         let verified = online.authentication == .verified
-        let favorite = online.favoriteIDs.map { $0.contains(id) }
-        let label = favorite.map { $0 ? "取消收藏" : "收藏" }
-            ?? (verified ? (online.favoritesLoading ? "正在读取收藏…" : "重新读取收藏") : "收藏（需登录）")
+        let favorite = online.favoriteState(for: track)
+        let label: String
+        switch favorite {
+        case .unavailable: label = "收藏"
+        case .signedOut: label = "收藏（需登录）"
+        case .loading: label = "正在读取收藏…"
+        case .needsLoad: label = "重新读取收藏"
+        case .known(let liked, _): label = liked ? "取消收藏" : "收藏"
+        }
         var actions = [
-            SongAction(kind: .favorite, title: label, enabled: verified && !online.favoritesLoading && !online.songOperations.contains("favorites")) {
-                if online.favoriteIDs == nil { online.loadFavorites { showToast($0, from: .song) } }
-                else if online.favoriteIDs?.contains(id) == true { favoriteRemoval = track }
-                else { updateFavorite(id) }
+            SongAction(kind: .favorite, title: label, enabled: favorite.canAct) {
+                switch online.favoriteState(for: track) {
+                case .needsLoad: online.loadFavorites { showToast($0, from: .song) }
+                case .known(true, updating: false): favoriteRemoval = track
+                case .known(false, updating: false): updateFavorite(track, liked: true)
+                default: break
+                }
             },
             SongAction(kind: .addToPlaylist, title: "添加到歌单", enabled: verified) { playlistSong = track }
         ]
@@ -1008,30 +1015,33 @@ struct SonoScene: View {
         session.onlineShowing = false; session.stopFollowing()
     }
     private func showSearch() {
-        session.localSourceView = false; session.sidebarOpen = false
+        leaveSourcePanel()
         guard !(online.pendingSourceKey ?? browser.sourceKey).hasPrefix("search/") else { return }
         if online.restoreLastSearch() {
             collapseSearch()
         } else {
             globalSearch = true
-            searchExpanded = true
+            searchPresentation.expanded = true
             keepSearchFocused()
         }
     }
     private func openBrowseEntity(_ entity: BrowseEntity) {
-        if entity.kind != .playlist { pendingCollectionSearch = entity.destination.key }
+        if entity.kind != .playlist { searchPresentation.pendingCollection = entity.destination.key }
         online.openEntity(entity)
-        session.localSourceView = false; session.sidebarOpen = false
+        leaveSourcePanel()
         if entity.kind == .playlist { collapseSearch() }
         else { finishCollectionSearchIfReady() }
     }
     private func openOnline(_ kind: OnlinePageKind, _ title: String, focus: String? = nil, keepSourcePanelOpen: Bool = false) {
         online.open(kind, title: title, focus: focus)
+        leaveSourcePanel(keepOpen: keepSourcePanelOpen)
+    }
+    private func leaveSourcePanel(keepOpen: Bool = false) {
         session.localSourceView = false
-        if !keepSourcePanelOpen { session.sidebarOpen = false }
+        if !keepOpen { session.sidebarOpen = false }
     }
     private func modalBackdrop(_ dismiss: @escaping () -> Void) -> some View { Color(nsColor: SonoGeneratedColors.interfaceBackdrop).contentShape(Rectangle()).onTapGesture(perform: dismiss) }
-    private var searchSuggestionsOpen: Bool { !session.lyricsOpen && searchExpanded && globalSearch && searchFocused && !online.suggestions.isEmpty }
+    private var searchSuggestionsOpen: Bool { !session.lyricsOpen && searchPresentation.expanded && globalSearch && searchPresentation.focused && !online.suggestions.isEmpty }
     private var layoutSwitchHelp: String {
         guard browser.carouselOnly else { return "切换为" + (browser.layout == .wall ? "卡片轮播" : "照片墙") }
         return "当前页面不支持照片墙模式"
@@ -1066,17 +1076,16 @@ struct SonoScene: View {
     }
     private var searchValue: Binding<String> {
         Binding(get: { globalSearch ? online.searchDraft : browser.location.query }, set: { value in
-            suggestionIndex = -1
-            pendingCollectionSearch = nil
+            searchPresentation.draftDidChange()
             if globalSearch { online.suggest(value) } else { browser.editDraft(value, in: session.browseTracks) }
         })
     }
     private func submitSearch() {
-        if globalSearch, online.suggestions.indices.contains(suggestionIndex) {
-            selectSearchSuggestion(online.suggestions[suggestionIndex])
+        if globalSearch, online.suggestions.indices.contains(searchPresentation.suggestionIndex) {
+            selectSearchSuggestion(online.suggestions[searchPresentation.suggestionIndex])
             return
         } else {
-            pendingCollectionSearch = nil
+            searchPresentation.pendingCollection = nil
             let value = searchValue.wrappedValue
             guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
             if browser.quickListOpen && !globalSearch {
@@ -1089,47 +1098,43 @@ struct SonoScene: View {
         keepSearchFocused()
     }
     private func selectSearchSuggestion(_ suggestion: SearchSuggestion) {
-        pendingCollectionSearch = suggestion.destination?.key
+        searchPresentation.pendingCollection = suggestion.destination?.key
         online.selectSuggestion(suggestion)
-        if pendingCollectionSearch != nil {
+        if searchPresentation.pendingCollection != nil {
             finishCollectionSearchIfReady()
-            if pendingCollectionSearch != nil { keepSearchFocused() }
-        } else if searchExpanded {
+            if searchPresentation.pendingCollection != nil { keepSearchFocused() }
+        } else if searchPresentation.expanded {
             keepSearchFocused()
         }
     }
     private func finishCollectionSearchIfReady() {
-        guard let target = pendingCollectionSearch,
-              browser.sourceKey == target, online.page?.kind.key == target,
-              online.page?.cachedAt != nil, collectionPage else { return }
-        pendingCollectionSearch = nil
+        guard searchPresentation.canFinishCollection(source: browser.sourceKey, page: online.page?.kind.key,
+                                                     pageIsReady: online.page?.cachedAt != nil, isCollection: collectionPage) else { return }
         collapseSearch()
     }
     private func keepSearchFocused() {
-        suggestionIndex = -1
-        searchFocused = true
-        searchCaretRequest &+= 1
+        searchPresentation.requestFocus()
     }
     private func searchScope(_ global: Bool) {
         guard global != globalSearch else { return }
-        pendingCollectionSearch = nil
+        searchPresentation.pendingCollection = nil
         let draft = searchValue.wrappedValue
         online.cancelSearchWork()
         globalSearch = global
         if global { online.suggest(draft) } else { browser.location.query = draft }
-        searchFocused = true; suggestionIndex = -1
+        searchPresentation.focused = true; searchPresentation.suggestionIndex = -1
     }
     private func collapseSearch() {
-        pendingCollectionSearch = nil
-        searchFocused = false
-        searchExpanded = false
-        suggestionIndex = -1
+        searchPresentation.collapse()
     }
     private var searchBackButton: some View {
         Button {
             if browser.quickListOpen {
                 if let exit = browser.onQuickListExit { exit() } else { browser.dismissQuickList() }
-            } else { browser.back() }
+            } else {
+                searchPresentation.pendingCollection = nil
+                online.back()
+            }
         } label: {
             Image(systemName: "chevron.backward").font(.system(size: SonoDesktopTokens.SymbolSize.control)).sonoIconFrame(SonoDesktopTokens.IconFrame.s24)
                 .frame(width: capsuleThickness, height: capsuleThickness).chromeSurface()
@@ -1145,13 +1150,13 @@ struct SonoScene: View {
                 searchBackButton
             }
             Group {
-                if searchExpanded {
+                if searchPresentation.expanded {
                     searchField.frame(width: width)
                         .transition(.offset(x: -12).combined(with: .opacity))
                 } else {
                     Button {
-                        searchExpanded = true
-                        searchFocused = true
+                        searchPresentation.expanded = true
+                        searchPresentation.focused = true
                     } label: {
                         Image(systemName: "magnifyingglass").font(.system(size: SonoDesktopTokens.SymbolSize.control)).sonoIconFrame(SonoDesktopTokens.IconFrame.s24)
                             .frame(width: capsuleThickness, height: capsuleThickness).chromeSurface()
@@ -1177,31 +1182,29 @@ struct SonoScene: View {
                 .offset(y: capsuleThickness + 8)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: searchExpanded)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: searchPresentation.expanded)
     }
     private var searchField: some View {
         HStack(spacing: SonoDesktopTokens.Spacing.s12) {
             SearchScopeInteraction(selectedGlobal: globalSearch, allowsGlobalSearch: !browser.quickListOpen, select: searchScope)
-            BrowseSearchField(text: searchValue, scope: globalSearch, placeholder: globalSearch ? "搜索曲库" : "搜索当前页", focused: searchFocused, caretRequest: searchCaretRequest,
-                focusChanged: { searchFocused = $0 }, move: { direction in
+            BrowseSearchField(text: searchValue, scope: globalSearch, placeholder: globalSearch ? "搜索曲库" : "搜索当前页", focused: searchPresentation.focused, caretRequest: searchPresentation.caretRequest,
+                focusChanged: { searchPresentation.focused = $0 }, move: { direction in
                     guard globalSearch, !online.suggestions.isEmpty else { return false }
-                    suggestionIndex = (suggestionIndex + direction + online.suggestions.count) % online.suggestions.count
-                    suggestionScrollIndex = suggestionIndex
+                    searchPresentation.moveSuggestion(by: direction, count: online.suggestions.count)
                     return true
                 }, submit: submitSearch, close: collapseSearch, edited: { value, composing in
-                    suggestionIndex = -1
-                    pendingCollectionSearch = nil
+                    searchPresentation.draftDidChange()
                     if globalSearch { online.suggest(value) }
                     else { browser.editDraft(value, in: session.browseTracks) }
                 }, clicked: { value in
-                    guard globalSearch, pendingCollectionSearch == nil, online.suggestions.isEmpty,
+                    guard globalSearch, searchPresentation.pendingCollection == nil, online.suggestions.isEmpty,
                           !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
                     online.suggest(value)
                 })
                 .frame(height: 18)
             if online.filtering || (globalSearch && online.loading && online.pendingKind?.key.hasPrefix("search/") == true) { SonoLoadingSpinner(size: SonoDesktopTokens.IndicatorSize.micro, lineWidth: 1, tint: Color(nsColor: SonoGeneratedColors.loadingIcon), baseOpacity: 0.25) }
             if !searchValue.wrappedValue.isEmpty {
-                Button { browser.quickListQuery = ""; online.cancelFilter(); if !globalSearch { browser.clearSearch(in: session.browseTracks) }; searchValue.wrappedValue = ""; searchFocused = true } label: { Image(systemName: "xmark").font(.system(size: SonoDesktopTokens.SymbolSize.small)).sonoIconFrame(SonoDesktopTokens.IconFrame.s16).frame(width: SonoDesktopTokens.Component.control, height: SonoDesktopTokens.Component.control).contentShape(Circle()) }.buttonStyle(.plain).accessibilityLabel("清空搜索输入")
+                Button { browser.quickListQuery = ""; online.cancelFilter(); if !globalSearch { browser.clearSearch(in: session.browseTracks) }; searchValue.wrappedValue = ""; searchPresentation.focused = true } label: { Image(systemName: "xmark").font(.system(size: SonoDesktopTokens.SymbolSize.small)).sonoIconFrame(SonoDesktopTokens.IconFrame.s16).frame(width: SonoDesktopTokens.Component.control, height: SonoDesktopTokens.Component.control).contentShape(Circle()) }.buttonStyle(.plain).accessibilityLabel("清空搜索输入")
             }
         }.padding(.horizontal, SonoDesktopTokens.Spacing.s2).frame(height: capsuleThickness)
             .glass(radius: capsuleThickness / 2)
@@ -1210,7 +1213,7 @@ struct SonoScene: View {
                     .environment(\.colorScheme, colorScheme == .light ? .dark : .light)
                     .allowsHitTesting(false)
             }
-            .overlay { SonoSearchFocusRing(focused: searchFocused) }
+            .overlay { SonoSearchFocusRing(focused: searchPresentation.focused) }
             .background {
                 SearchClickRegion {
                     if !searchSuggestionsOpen { collapseSearch() }
@@ -1235,9 +1238,9 @@ struct SonoScene: View {
                 VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s0) {
                     ForEach(Array(online.suggestions.enumerated()), id: \.element.id) { index, value in
                         Button { selectSearchSuggestion(value) } label: {
-                            SearchSuggestionRow(value: value, query: online.searchDraft, selected: suggestionIndex == index)
+                            SearchSuggestionRow(value: value, query: online.searchDraft, selected: searchPresentation.suggestionIndex == index)
                         }.buttonStyle(.plain).id(index)
-                            .onHover { if $0 { suggestionIndex = index } }
+                            .onHover { if $0 { searchPresentation.suggestionIndex = index } }
                             .contextMenu {
                                 if value.kind == .song {
                                     Button("播放") { actOnSearchSong(value, play: true) }
@@ -1252,10 +1255,10 @@ struct SonoScene: View {
             }.panelOverlayScrollbar().frame(height: min(420, CGFloat(online.suggestions.reduce(0) { $0 + ($1.kind == .keyword ? 36 : 62) })))
                 .font(SonoTypography.font(size: SonoDesktopTokens.FontSize.label))
                 .padding(.vertical, SonoDesktopTokens.Spacing.s8).glass(radius: 16)
-                .onChange(of: suggestionScrollIndex) { _, index in
+                .onChange(of: searchPresentation.suggestionScrollIndex) { _, index in
                     guard let index else { return }
                     proxy.scrollTo(index)
-                    suggestionScrollIndex = nil
+                    searchPresentation.suggestionScrollIndex = nil
                 }
         }
     }
@@ -1447,7 +1450,7 @@ struct SonoScene: View {
         let failed = session.targetedTrack.map { session.audio.failures[$0.id] != nil } == true
         let loading = session.audio.isLoading || session.recovery?.running == true || (targeting && !failed)
         let actions = track.map(songActions) ?? []
-        let favorite = track?.online.flatMap { info in online.favoriteIDs.map { $0.contains(info.songID) } }
+        let favorite = track.flatMap { online.favoriteState(for: $0).isFavorite }
         return ZStack {
             HStack(spacing: SonoDesktopTokens.Spacing.s12 * scale) {
                 Button {
@@ -1554,7 +1557,7 @@ struct SonoScene: View {
                     HStack(spacing: SonoDesktopTokens.Spacing.s8) {
                         let track = session.displayedTrack
                         let actions = track.map(songActions) ?? []
-                        let favorite = track?.online.flatMap { info in online.favoriteIDs.map { $0.contains(info.songID) } }
+                        let favorite = track.flatMap { online.favoriteState(for: $0).isFavorite }
                         consoleSongButton(actions.first { $0.kind == .favorite }, icon: favorite.map { $0 ? "heart.fill" : "heart" } ?? "heart", fallback: "收藏", scale: 1, ink: ink)
                         consoleSongButton(actions.first { $0.kind == .addToPlaylist }, icon: "plus.app", fallback: "添加到歌单", scale: 1, ink: ink)
                         if session.isPersonalFM { consoleFMMode(scale: 1, docked: true) }
@@ -2005,10 +2008,45 @@ struct WindowDragStrip: NSViewRepresentable {
 }
 
 @MainActor
+final class WindowPanelPresentation: ObservableObject {
+    @Published var sidebarOpen = false
+    @Published var queueOpen = false
+
+    func toggleSidebar(width: CGFloat) {
+        sidebarOpen.toggle()
+        if width < 900 && sidebarOpen { queueOpen = false }
+    }
+
+    func toggleQueue(width: CGFloat, allowed: Bool) {
+        guard allowed else { queueOpen = false; return }
+        queueOpen.toggle()
+        if width < 900 && queueOpen { sidebarOpen = false }
+    }
+
+    func resize(width: CGFloat) {
+        if width < 900 && queueOpen { sidebarOpen = false }
+    }
+}
+
+@MainActor
 final class SonoWindow: NSWindow, NSWindowDelegate {
-    let session = PlayerSession()
+    let session: PlayerSession
+    let panelPresentation: WindowPanelPresentation
+
+    init(session: PlayerSession, contentRect: NSRect, styleMask: NSWindow.StyleMask, backing: NSWindow.BackingStoreType, defer flag: Bool) {
+        self.session = session
+        panelPresentation = session.windowPresentation
+        super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
+    }
+
     weak var searchClickRegion: SearchClickRegion.Region?
     var browser: MusicBrowser { session.online.browser }
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard session.minimizeOnClose else { return true }
+        sender.miniaturize(nil)
+        return false
+    }
+
     override func sendEvent(_ event: NSEvent) {
         if event.type == .leftMouseDown, let region = searchClickRegion, region.window === self,
            !region.bounds.contains(region.convert(event.locationInWindow, from: nil)) {
@@ -2086,33 +2124,66 @@ final class SonoWindow: NSWindow, NSWindowDelegate {
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
+    private let session = PlayerSession()
     private var window: SonoWindow?
     private var systemMedia: SystemMedia?
+    private var menuBarPlayback: MenuBarPlayback?
+    private var menuBarPreference: AnyCancellable?
     func applicationDidFinishLaunching(_ notification: Notification) {
         let defaults = PerformanceEnvironment.defaults
         (SonoAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .initialValue).apply()
-        let window = SonoWindow(contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+        let window = SonoWindow(session: session, contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "SONO MUSIC"
         window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
         window.isMovableByWindowBackground = false
         window.contentMinSize = NSSize(width: 800, height: 650)
         window.delegate = window
-        window.session.window = window
-        window.contentView = NSHostingView(rootView: SonoScene(session: window.session, browser: window.browser, online: window.session.online))
+        session.window = window
+        window.contentView = NSHostingView(rootView: SonoScene(session: session, browser: window.browser, online: session.online))
         window.isReleasedWhenClosed = false; window.center(); window.makeKeyAndOrderFront(nil)
-        self.window = window; window.session.restore(); window.session.online.restore()
-        systemMedia = SystemMedia(session: window.session)
+        self.window = window; session.restore(); session.online.restore()
+        systemMedia = SystemMedia(session: session)
         SonoUpdater.shared.start()
-        installMenu(); NSApp.setActivationPolicy(.regular); NSApp.activate(ignoringOtherApps: true)
+        installMenu()
+        NSApp.setActivationPolicy(.regular)
+        menuBarPreference = session.$menuBarPlaybackEnabled.removeDuplicates().sink { [weak self] enabled in
+            self?.updateMenuBarPlayback(enabled)
+        }
+        NSApp.activate()
     }
     func applicationWillTerminate(_ notification: Notification) {
         if BrowseDiagnostics.shared.enabled, let path = ProcessInfo.processInfo.environment["SONO_BROWSE_DIAGNOSTICS"] {
             do { try BrowseDiagnostics.shared.write(to: URL(fileURLWithPath: path), frameBudgetMs: (window?.screen?.minimumRefreshInterval ?? 1 / 60) * 1000) }
             catch { NSLog("Sono browse diagnostic report failed: %@", error.localizedDescription) }
         }
-        systemMedia?.shutdown(); window?.session.shutdown()
+        menuBarPreference?.cancel()
+        menuBarPlayback?.remove()
+        systemMedia?.shutdown(); session.shutdown()
     }
-    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
+        true
+    }
+
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if !flag { showMainWindow() }
+        return flag
+    }
+
+    private func showMainWindow() {
+        guard let window else { return }
+        if window.isMiniaturized { window.deminiaturize(nil) }
+        window.makeKeyAndOrderFront(nil)
+        NSApp.activate()
+    }
+
+    private func updateMenuBarPlayback(_ enabled: Bool) {
+        if enabled {
+            menuBarPlayback = MenuBarPlayback(session: session) { [weak self] in self?.showMainWindow() }
+        } else {
+            menuBarPlayback?.remove()
+            menuBarPlayback = nil
+        }
+    }
     @objc private func standardWindowSize() { window?.resize(to: NSSize(width: 1440, height: 900)) }
     @objc private func compactWindowSize() { window?.resize(to: NSSize(width: 800, height: 650)) }
     @objc private func toggleSources() { window?.session.toggleSidebar() }

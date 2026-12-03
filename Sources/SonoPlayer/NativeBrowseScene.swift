@@ -208,7 +208,9 @@ final class BrowseCanvas: NSView {
             let pending: Bool, failed: Bool, wall: Bool, center: Bool, hovered: Bool
         }
         private var statusLayout: StatusLayout?
-        var token: UUID?
+        let artwork = CardArtworkBinding()
+        var token: UUID? { artwork.token }
+        var requestedPixels: Int { artwork.requestedPixels }
         var accessibility: BrowseCardAccessibility?
         var accessibilityLabel = ""
         var accessibilitySelected: Bool?
@@ -216,13 +218,9 @@ final class BrowseCanvas: NSView {
         var accessibilityPlayLabel = ""
         var playAccessibility: BrowseCardAccessibility?
         var links: [Bool: BrowseCardAccessibility] = [:]
-        var requestedPixels = 0
         var loadedPixels = 0
         var loadedSize = CGSize.zero
         var hasRealArtwork = false
-        var artworkGeneration: UInt64 = 0
-        var presentationKey: String?
-        var url: URL?
         enum ArtworkResult { case pending, complete, failed }
         var artworkResult = ArtworkResult.pending
         var artworkReady = false
@@ -834,7 +832,7 @@ final class BrowseCanvas: NSView {
         }
         scrubbing = true; ensureMotion().beginDrag(); browser?.onInteraction?()
         artworkStore.updateRequests {
-            for card in cards.values { artworkStore.cancel(card.token); card.token = nil; card.requestedPixels = card.loadedPixels }
+            for card in cards.values { card.artwork.cancel(in: artworkStore, retainingPixels: card.loadedPixels) }
             for request in carouselResourceRequests.values { artworkStore.cancel(request.token) }
             carouselResourceRequests = [:]
         }
@@ -1137,7 +1135,7 @@ final class BrowseCanvas: NSView {
         if let resignObserver { NotificationCenter.default.removeObserver(resignObserver); self.resignObserver = nil }
         if let occlusionObserver { NotificationCenter.default.removeObserver(occlusionObserver); self.occlusionObserver = nil }
         cancelLayoutTransition(); closeScroll(); motion = nil
-        for card in cards.values { artworkStore.cancel(card.token); card.root.removeAllAnimations() }
+        for card in cards.values { card.artwork.cancel(in: artworkStore); card.root.removeAllAnimations() }
         cards.removeAll(); hitOrder = []; visibleArtworkIDs = []; accessibleCards = []; diagnosticIndices = nil; layer?.sublayers = nil
         renderedField = nil; renderedMetrics = nil; preparedCarousel = nil; carouselArtworkDemand = nil; trackData = nil; tracks = []; browser?.captureView = nil; browser = nil; play = { _ in }; catalog = { _, _ in }; pendingArtist = nil; dismiss = {}
         accessibilityIDs = []; setAccessibilityChildren([])
@@ -1473,7 +1471,7 @@ final class BrowseCanvas: NSView {
                 if firstEvaluation {
                     BrowseDiagnostics.shared.mark("entrance.targets", fields: ["cards": String(startupTargets.count)])
                     for id in startupTargets.keys {
-                        if let card = cards[id], let url = card.url {
+                        if let card = cards[id], let url = card.artwork.url {
                             BrowseDiagnostics.shared.mark("entrance.resource", fields: ["resource": BrowseDiagnostics.shared.resourceID(ArtworkResource.identity(url)), "requestedPixels": String(card.requestedPixels)])
                         }
                     }
@@ -1825,7 +1823,7 @@ final class BrowseCanvas: NSView {
         artworkStore.updateRequests {
             let retireStart = BrowseDiagnostics.shared.start()
             for (id, card) in cards where !wanted.contains(id) {
-                artworkStore.cancel(card.token); card.token = nil; card.requestedPixels = 0
+                card.artwork.cancel(in: artworkStore)
                 if duration == 0 { card.removeFromScene(); cards[id] = nil }
                 else {
                     let opacity = card.root.presentation()?.opacity ?? card.root.opacity
@@ -2124,7 +2122,7 @@ final class BrowseCanvas: NSView {
                           artworkStore.retryableFailure(url, presentation: artworkPresentation),
                           carouselRetryUsed.insert(ArtworkPresentation.identity(url, artworkPresentation)).inserted else { continue }
                     artworkStore.clearFailure(url, presentation: artworkPresentation)
-                    if let card = cards[tracks[index].id] { card.artworkResult = .pending; card.requestedPixels = card.loadedPixels }
+                    if let card = cards[tracks[index].id] { card.artworkResult = .pending; card.artwork.cancel(in: artworkStore, retainingPixels: card.loadedPixels) }
                 }
             }
             for card in cards.values where !card.retiring {
@@ -2135,7 +2133,7 @@ final class BrowseCanvas: NSView {
                     artworkStore.setPriority(card.token, center: center, visible: true,
                         centerDistance: abs(CGFloat(slot) - geometry.position) * geometry.spacing, hasImage: card.loadedPixels > 0)
                 } else {
-                    artworkStore.cancel(card.token); card.token = nil; card.requestedPixels = card.loadedPixels
+                    card.artwork.cancel(in: artworkStore, retainingPixels: card.loadedPixels)
                 }
             }
             for slot in (previewPhase == .revealing ? Set<Int>() : demand.prefetch).sorted(by: { abs($0 - demand.center) < abs($1 - demand.center) }) {
@@ -2195,34 +2193,30 @@ final class BrowseCanvas: NSView {
         let pixels = ArtworkPixelSize.demand(width: card.root.bounds.width, height: card.root.bounds.height,
             scale: window?.backingScaleFactor ?? 2, source: sourceSize, remote: track.coverURL?.isFileURL == false)
         guard let url = track.coverURL else {
-            if card.url == nil && card.requestedPixels >= pixels { return }
-            artworkStore.cancel(card.token)
-            card.artworkGeneration &+= 1
-            card.token = nil; card.url = nil; card.requestedPixels = pixels; card.loadedPixels = 0; card.hasRealArtwork = false
+            if card.artwork.url == nil && card.requestedPixels >= pixels { return }
+            _ = card.artwork.begin(url: nil, presentationKey: nil, pixels: pixels, in: artworkStore)
+            card.loadedPixels = 0; card.hasRealArtwork = false
             card.image.contents = SonoAssets.bitmap("local-default", pixels: pixels)
             card.artworkResult = .complete
             card.artworkReady = true
             return
         }
-        if ArtworkResource.matches(card.url, url) && card.presentationKey == artworkPresentation?.key {
+        if ArtworkResource.matches(card.artwork.url, url) && card.artwork.presentationKey == artworkPresentation?.key {
             // request() may deliver a cached preview synchronously before its
             // token is assigned. The published pending demand also owns that
             // interval; cancelling a card resets requestedPixels explicitly.
             if card.loadedPixels >= pixels || card.requestedPixels >= pixels || card.artworkResult == .failed { return }
         }
-        artworkStore.cancel(card.token)
-        card.artworkGeneration &+= 1
-        let generation = card.artworkGeneration
-        if !ArtworkResource.matches(card.url, url) { card.loadedPixels = 0; card.hasRealArtwork = false; card.artworkReady = false; card.image.contents = nil }
+        let sameResource = ArtworkResource.matches(card.artwork.url, url)
+        let generation = card.artwork.begin(url: url, presentationKey: artworkPresentation?.key, pixels: pixels, in: artworkStore)
+        if !sameResource { card.loadedPixels = 0; card.hasRealArtwork = false; card.artworkReady = false; card.image.contents = nil }
         card.artworkResult = .pending
-        card.presentationKey = artworkPresentation?.key
-        card.url = url; card.requestedPixels = pixels
         if card.image.contents == nil { card.root.isHidden = true }
         let requestStarted = CACurrentMediaTime()
         let visibleStart = BrowseDiagnostics.shared.start()
-        card.token = artworkStore.request(url, pixels: pixels, center: center, visible: visible, prefetch: prefetch,
+        let token = artworkStore.request(url, pixels: pixels, center: center, visible: visible, prefetch: prefetch,
             progressive: progressive, hasImage: card.loadedPixels > 0, presentation: artworkPresentation, preview: { [weak self, weak card] bitmap in
-            guard let self, let card, self.cards[track.id] === card, card.url == url, card.artworkGeneration == generation else { return }
+            guard let self, let card, self.cards[track.id] === card, card.artwork.accepts(generation) else { return }
             let availablePixels = max(bitmap.image.width, bitmap.image.height)
             // The layer can retain a sharper bitmap after its cache entry is evicted.
             // Compact revisit previews must never downgrade that displayed cover.
@@ -2244,8 +2238,7 @@ final class BrowseCanvas: NSView {
             card.artworkReady = true
             self.artworkArrived(card)
         }) { [weak self, weak card] bitmap in
-            guard let self, let card, self.cards[track.id] === card, card.url == url, card.artworkGeneration == generation else { return }
-            card.token = nil
+            guard let self, let card, self.cards[track.id] === card, card.artwork.finish(generation) else { return }
             card.artworkResult = bitmap == nil ? .failed : .complete
             card.artworkReady = true
             guard let bitmap else {
@@ -2295,6 +2288,7 @@ final class BrowseCanvas: NSView {
                 BrowseDiagnostics.shared.mark("artwork.sourceLimited", fields: ["requested": String(card.requestedPixels), "width": String(bitmap.image.width), "height": String(bitmap.image.height)])
             }
         }
+        card.artwork.attach(token, to: generation, in: artworkStore)
     }
     private func assignArtwork(_ image: CGImage, pixels: Int, to card: Card) {
         if browser?.layout == .carousel, !reduced, card.loadedPixels > 0, pixels > card.loadedPixels {
@@ -2824,11 +2818,14 @@ final class BrowseCanvas: NSView {
         }
         CATransaction.commit()
     }
+    private func visibleLayerContains(_ point: CGPoint, layer: CALayer) -> Bool {
+        let shown = layer.presentation() ?? layer
+        return !shown.isHidden && shown.opacity > 0.05 && shown.contains(localPoint(point, in: layer))
+    }
+
     private func card(at point: CGPoint) -> Card? {
         return hitOrder.first { card in
-            let root = card.root.presentation() ?? card.root
-            let local = localPoint(point, in: card.root)
-            return !card.retiring && !root.isHidden && root.contains(local) && root.opacity > 0.05
+            !card.retiring && visibleLayerContains(point, layer: card.root)
         }
     }
     private func interruptLayoutForInteraction() {
@@ -2865,7 +2862,7 @@ final class BrowseCanvas: NSView {
         }
         if browser.layout == .carousel {
             let candidates = unknownCards.sorted { carousel.depth($0.key) > carousel.depth($1.key) }
-            if let (index, tile) = candidates.first(where: { !$0.value.isHidden && $0.value.contains(localPoint(point, in: $0.value)) }),
+            if let (index, tile) = candidates.first(where: { visibleLayerContains(point, layer: $0.value) }),
                card(at: point).map({ $0.root.zPosition < tile.zPosition }) ?? true {
                 return Target(id: carouselIDs[index], kind: .select)
             }

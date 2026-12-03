@@ -251,7 +251,27 @@ func performanceIsolationTests() async throws {
 @main
 struct ValidationMain {
     @MainActor
-    static func main() async {
+    static func main() {
+        let requiresCanvas = CommandLine.arguments.contains("--lyrics-canvas-tests")
+            || CommandLine.arguments.contains("--lyrics-reconstruction-tests")
+        if requiresCanvas {
+            let app = NSApplication.shared
+            app.setActivationPolicy(.regular)
+            app.finishLaunching()
+        }
+        Task { @MainActor in
+            await run()
+            exit(EXIT_SUCCESS)
+        }
+        // Keep AppKit specializations on the main thread. Only the
+        // validation task decides the result if AppKit stops an iteration.
+        while true {
+            _ = RunLoop.main.run(mode: .default, before: .distantFuture)
+        }
+    }
+
+    @MainActor
+    private static func run() async {
         var passed: [String] = []
         do {
             if CommandLine.arguments.contains("--qr-login-tests") {
@@ -277,6 +297,7 @@ struct ValidationMain {
             if CommandLine.arguments.contains("--playback-locate-tests") { try await playbackLocatePreservesPlaylistOrder(); print("PASS playback locate preserves playlist order"); return }
             if CommandLine.arguments.contains("--metadata-reading-tests") { try lyricsMetadataReadingTests(); return }
             if CommandLine.arguments.contains("--lyrics-cache-tests") { try await lyricsCacheOwnershipTests(); try await lyricsPreparationHandoffTests(); return }
+            if CommandLine.arguments.contains("--online-insertion-prewarm-tests") { try await onlineInsertionRejectsLatePrewarm(); return }
             if CommandLine.arguments.contains("--session-prewarm-tests") { try await sessionAutomaticPrewarmTests(); return }
             if CommandLine.arguments.contains("--prewarm-tests") { try await prewarmPromotionTests(); return }
             if CommandLine.arguments.contains("--lyrics-artwork-tests") { try await lyricsArtworkPreparationTests(); try await lyricsArtworkBlendTests(); return }
@@ -284,6 +305,18 @@ struct ValidationMain {
             if CommandLine.arguments.contains("--artwork-encoded-reuse-tests") { try await artworkLargerEncodedReuse(); return }
             if CommandLine.arguments.contains("--online-song-actions-tests") { try playlistPlaybackOrderTests(); try await onlineSongActions(); try await onlineExternalPlaylistSearch(); try await onlineSearchAdditionPublishesPlaylist(); return }
             if CommandLine.arguments.contains("--history-replay-tests") { try await historyReplayStartsFromBeginning(); try personalFMQueueProtection(); print("PASS history replay, play-next, deduplication, persistence and FM queue protection"); return }
+            if CommandLine.arguments.count == 4, ["--edit-previous-session", "--verify-previous-session-restart"].contains(CommandLine.arguments[1]) {
+                let old = URL(fileURLWithPath: CommandLine.arguments[2])
+                let copy = URL(fileURLWithPath: CommandLine.arguments[3])
+                try await previousSessionCompatibility(old: old, copy: copy, editing: CommandLine.arguments[1] == "--edit-previous-session")
+                return
+            }
+            if CommandLine.arguments.contains("--cancelled-candidate-tests") {
+                try cancelledAndLateCandidatesCannotCommit()
+                try await rapidPlaybackAndEditedNavigation()
+                print("PASS cancelled candidates, rapid skips and edited queue navigation")
+                return
+            }
             if CommandLine.arguments.contains("--queue-interaction-tests") { try queueInteractionTests(); try queuePresentationTests(); try await stage3QueuePersistence(); print("PASS shared queue gesture, feedback, presentation and persistence tests"); return }
             if CommandLine.arguments.contains("--lyrics-canvas-tests") { try await lyricsCanvasInterruptionTests(); return }
             if CommandLine.arguments.contains("--lyrics-playback-tests") {
@@ -314,6 +347,15 @@ struct ValidationMain {
             if CommandLine.arguments.contains("--capsule-motion-tests") { try capsuleSelectionMotionTests(); try await capsuleLocalFavoriteRoundTrip(); return }
             if CommandLine.arguments.contains("--carousel-entrance-mask-tests") { try await browseEntranceCropsAcrossPages(); return }
             if CommandLine.arguments.contains("--search-scope-tests") { try searchScopeInteractionTests(); return }
+            if CommandLine.arguments.contains("--account-library-boundary-tests") {
+                try await savedAccountSwitchRejectsPreviousContent()
+                try await mismatchedOwnerKeepsLatestPublicPage()
+                try await onlineLogoutRejectsLatePages()
+                try await directoryConfirmationAndHistorySettings()
+                try await cancelledScanDoesNotReturnResults()
+                print("PASS account and library boundaries: owner change, logout, cancelled and empty directory scans")
+                return
+            }
             if CommandLine.arguments.contains("--cold-continuity-tests") {
                 try coldEntrancePolicyBoundaries()
                 try await boundCredentialCacheRestoration()
@@ -378,10 +420,10 @@ struct ValidationMain {
             if CommandLine.arguments.contains("--carousel-pagination-tests") { try await carouselPaginationUnfoldsOnlyNewCovers(); print("PASS appended covers unfold once on image readiness without moving the current card"); return }
             if CommandLine.arguments.contains("--daily-counter-tests") { try dailyRecommendationCounterSwitchesWithoutEntrance(); print("PASS daily recommendation counter switches directly without entrance animation"); return }
             if CommandLine.arguments.contains("--category-counter-tests") { try await categoryCounterRemainsVisible(); print("PASS category counter stays visible through cold loading and updates without entrance animation"); return }
-            if CommandLine.arguments.contains("--search-category-tests") { try await categorizedSearchStateAndRendering(); try await categorizedSearchCancellationAndArtistAlbums(); try await entityPaginationUsesItemCount(); try searchLayoutPreservesOrdinaryPreference(); print("PASS typed search ordering, song isolation, category restore and carousel policy"); return }
+            if CommandLine.arguments.contains("--search-category-tests") { try await categorizedSearchStateAndRendering(); try await searchCollectionReturnPreservesLocation(); try await categorizedSearchCancellationAndArtistAlbums(); try await entityPaginationUsesItemCount(); try searchLayoutPreservesOrdinaryPreference(); print("PASS typed search ordering, song isolation, category restore and carousel policy"); return }
             if CommandLine.arguments.contains("--search-layout-tests") { try searchLayoutPreservesOrdinaryPreference(); print("PASS search layout restriction and ordinary preference restoration"); return }
             if CommandLine.arguments.contains("--carousel-rail-tests") { try await carouselRailSparseNavigation(); print("PASS scroll-only rail wake, 2.5s idle fade, fade interruption and sparse navigation"); return }
-            if CommandLine.arguments.contains("--carousel-navigation-tests") { try carouselNavigationIgnoresArtworkReadiness(); try await carouselRailSparseNavigation(); try await carouselScrubbingSkipsIntermediateArtwork(); try await carouselOutOfOrderCoversFillInPlace(); try await carouselLoadingNeverStopsGesture(); try await carouselFiniteFailureRecovery(); print("PASS absolute scrubbing, 100k sparse navigation, independent cover arrival, input continuity and finite failure recovery"); return }
+            if CommandLine.arguments.contains("--carousel-navigation-tests") { try carouselNavigationIgnoresArtworkReadiness(); try await carouselRailSparseNavigation(); try await carouselScrubbingSkipsIntermediateArtwork(); try await carouselOutOfOrderCoversFillInPlace(); try await sourceSwitchDoesNotBindPreviousCover(); try await carouselLoadingNeverStopsGesture(); try await carouselFiniteFailureRecovery(); print("PASS absolute scrubbing, 100k sparse navigation, independent cover arrival, input continuity and finite failure recovery"); return }
             if CommandLine.arguments.contains("--reference-carousel-tests") { try referenceCarouselGeometryAndTiming(); try pinnedCarouselControllerReplay(); try carouselNavigationIgnoresArtworkReadiness(); try await carouselInteractiveCenterNeverKeepsFoldMask(); print("PASS fixed center size, reference ratios, flat projection, 350ms cubic, native input boundaries and center mask ownership"); return }
             if CommandLine.arguments.contains("--carousel-loading-tests") { try carouselNavigationIgnoresArtworkReadiness(); try await carouselLoadingNeverStopsGesture(); try await carouselInteractiveCenterNeverKeepsFoldMask(); try await carouselOutOfOrderCoversFillInPlace(); try await carouselProgressiveLoadingLifecycle(); try await carouselFiniteFailureRecovery(); print("PASS unblocked gestures, independent cover arrival, progressive previews and finite failure recovery"); return }
             if CommandLine.arguments.contains("--carousel-cover-tests") { try carouselLongArtistKeepsFullLineHeight(); try await carouselCachedReturnRemainsVisible(); try await carouselDemandFollowsPresentedCenter(); try await carouselColdJumpKeepsVisibleCards(); print("PASS normal-motion cached return and cold carousel coverage"); return }
@@ -1149,11 +1191,12 @@ func sessionAutomaticPrewarmTests() async throws {
     let root = try temporaryDirectory()
     try writeWave(root.appendingPathComponent("a.wav"),seconds:30)
     try writeWave(root.appendingPathComponent("b.wav"),seconds:30)
+    try writeWave(root.appendingPathComponent("c.wav"),seconds:30)
     let session = PlayerSession(store:FolderStore(url:root.appendingPathComponent("state/folders.json")))
     defer { session.shutdown() }
     session.audio.volume = 0
     try session.importDirectories([root])
-    try await waitUntil { !session.scanning && session.tracks.count == 2 }
+    try await waitUntil { !session.scanning && session.tracks.count == 3 }
     BrowseDiagnostics.shared.begin()
     session.playLibrary(session.tracks[0])
     try await waitUntil { session.audio.isPlaying && !session.audio.isLoading }
@@ -1163,5 +1206,47 @@ func sessionAutomaticPrewarmTests() async throws {
     try await waitUntil { session.audio.current?.id == session.tracks[1].id && session.audio.isPlaying }
     let counts = BrowseDiagnostics.shared.report()["counts"] as? [String:Int]
     try check(counts?["audio.prewarmTakeovers"] == 1)
-    print("PASS session prewarm: normal library playback prepares and promotes actual next track")
+    session.setMode(.repeatOne)
+    let inserted = session.tracks[0]
+    session.queueTrackNext(inserted)
+    try await waitUntil { session.audio.validationWarmID == inserted.id && session.audio.validationWarmReady }
+    session.step(1, automatic: true)
+    try await waitUntil { session.audio.current?.id == inserted.id && !session.audio.isLoading }
+    session.setMode(.sequential)
+    session.step(1, automatic: true)
+    try await waitUntil { session.audio.current?.id == session.tracks[2].id && !session.audio.isLoading }
+    print("PASS session prewarm: ordinary and manually inserted tracks prepare and advance in order")
+}
+
+@MainActor
+func previousSessionCompatibility(old: URL, copy: URL, editing: Bool) async throws {
+    let original = try SessionStore(url: old).load()
+    let store = FolderStore(url: copy.deletingLastPathComponent().appendingPathComponent("folders.json"))
+    if editing {
+        // The old test executable's bookmark belongs to a different process
+        // identity. Authorize the same fixture folder for this executable and
+        // retain its ID so the release's queue bytes can be tested unchanged.
+        let first = try original.queue.first.unwrap("Missing previous release track")
+        let access = try FolderStore.authorize(first.track.url.deletingLastPathComponent(), id: first.track.folderID)
+        try store.save([access.record])
+    }
+    let session = PlayerSession(store: store)
+    defer { session.shutdown() }
+    session.restore()
+    try await waitUntil { !session.scanning }
+    let originalIDs = original.queue.map(\.id)
+    let title = try original.queue.first.unwrap("Previous release did not save a queue entry").track.title
+    var editedIDs = originalIDs
+    try check(editedIDs.count >= 4)
+    editedIDs.swapAt(editedIDs.count - 2, editedIDs.count - 1)
+    try check(session.queue.first?.track.title == title && session.activeEntry == original.active)
+    try check(session.history.map(\.id) == original.history.map(\.id) && !session.audio.isPlaying)
+    if editing {
+        try check(session.queue.map(\.id) == originalIDs && session.mode == original.mode)
+        session.moveEntry(originalIDs[originalIDs.count - 1], before: originalIDs[originalIDs.count - 2])
+    }
+    try check(session.queue.map(\.id) == editedIDs && session.mode == original.mode)
+    let saved = try SessionStore(url: copy).load()
+    try check(saved.queue.map(\.id) == editedIDs && saved.active == original.active && saved.mode == original.mode)
+    print(editing ? "PASS previous release session read and edited" : "PASS edited session restored after a new process starts, paused")
 }

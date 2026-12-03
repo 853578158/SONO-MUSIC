@@ -2,57 +2,6 @@ import AppKit
 import Combine
 import Foundation
 
-struct QueueEntry: Identifiable, Codable {
-    var id = UUID()
-    let track: LocalTrack
-}
-
-enum PlayMode: String, Codable, CaseIterable {
-    case sequential, shuffle, repeatOne
-    var title: String { switch self { case .sequential: "顺序播放"; case .shuffle: "随机播放"; case .repeatOne: "单曲循环" } }
-}
-struct ListeningRecord: Identifiable, Codable {
-    var id = UUID()
-    let playedAt: Date
-    let track: LocalTrack
-}
-struct SessionDocument: Codable {
-    var version = 1
-    var queue: [QueueEntry] = []
-    var active: UUID?
-    var history: [QueueEntry] = []
-    var cursor: Int = -1
-    var mode: PlayMode = .sequential
-    // Optional additions preserve existing v1 documents and their entry identities.
-    var sourceOrder: [QueueEntry]?
-    var listeningRecords: [ListeningRecord]?
-    var persistHistory: Bool?
-    var historyLimit: Int?
-    var enabledFolders: [UUID]?
-    var queueTitle: String?
-    var queueSourceKind: OnlinePageKind?
-    var manuallyQueued: [UUID]?
-    var referenceResumeTrack: String?
-    var referenceOrder: [String]?
-    var referencePlayOrder: [String]?
-    var personalFMSelection: PersonalFMSelection?
-}
-struct SessionStore {
-    let url: URL
-    func load() throws -> SessionDocument {
-        guard FileManager.default.fileExists(atPath: url.path) else { return SessionDocument() }
-        let state = try JSONDecoder().decode(SessionDocument.self, from: RecommendationPersistenceMigration.data(Data(contentsOf: url), cache: false))
-        guard state.version == 1 else { throw LibraryError.unsupportedVersion }
-        guard state.cursor >= -1, state.cursor < state.history.count,
-              Set(state.queue.map(\.id)).count == state.queue.count else { throw CocoaError(.fileReadCorruptFile) }
-        return state
-    }
-    func save(_ state: SessionDocument) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try JSONEncoder().encode(state).write(to: url, options: .atomic)
-    }
-}
-
 struct PlaybackRecovery {
     var entries: [QueueEntry]
     var source: [QueueEntry]?
@@ -69,37 +18,49 @@ final class PlayerSession: ObservableObject {
     private var referencePlayOrder: [String]?
     private var referenceStep: Task<Void, Never>?
     private var preparationChanges: AnyCancellable?
-    private var nextPreparation: Task<Void, Never>?
-    private var nextPreparationID: String?
+    private let preparation = NextTrackPreparation()
     private func refreshPreparation() {
         guard audio.isPlaying, !audio.isLoading, recovery == nil, let current = audio.current else { return }
-        let reference = isPersonalFM ? nil : (mode == .shuffle ? (referencePlayOrder ?? referenceOrder) : referenceOrder)
         let id: String?
-        if isPersonalFM ? fmRepeatOne : mode == .repeatOne { id = current.id }
-        else if let reference, let index = reference.firstIndex(of:current.id) {
-            id = reference.dropFirst(index+1).first(where:{ audio.failures[$0] == nil })
-        } else if let index = queue.firstIndex(where:{ $0.id == activeEntry }) {
-            id = queue.dropFirst(index+1).first(where:{ audio.failures[$0.track.id] == nil })?.track.id
-        } else { id = nil }
-        guard nextPreparationID != id else { return }
-        cancelPreparation(); nextPreparationID = id
+        if queueEditingAllowed, let insert = QueueNavigation.inserted(in: queue, requested: manuallyQueued, unavailable: isUnavailable) {
+            id = queue[insert.index].track.id
+        } else if !isPersonalFM, let canonical = referenceOrder {
+            let order = mode == .shuffle ? (referencePlayOrder ?? canonical) : canonical
+            if let slot = QueueNavigation.referenceStart(canonical: canonical, order: order, current: current.id,
+                                                         resume: referenceResumeTrack, direction: 1, repeats: mode == .repeatOne) {
+                id = order.indices.contains(slot) && audio.failures[order[slot]] == nil ? order[slot] : nil
+            } else {
+                id = queuedPreparationTarget()
+            }
+        } else {
+            id = queuedPreparationTarget()
+        }
+        guard preparation.target != id else { return }
+        cancelPreparation()
         guard let id else { return }
-        nextPreparation = Task { @MainActor [weak self] in
+        preparation.start(for: id) { [weak self] in
             guard let self else { return }
             do {
                 let track: LocalTrack
                 if let known = queue.first(where:{ $0.track.id == id })?.track { track = known }
                 else { track = try await online.resolveReferencedSong(id) }
                 try Task.checkCancellation()
-                guard nextPreparationID == id, audio.isPlaying else { return }
+                guard audio.isPlaying else { return }
                 if let info = track.online { audio.prewarm(track,resolve:{ [prewarmOnlineAudioSource] in try await prewarmOnlineAudioSource(info) }) }
                 else if let access = accesses[track.folderID] { audio.prewarm(track,access:access) }
                 prepareVisuals(track)
             } catch { /* Speculative work never publishes playback failures. */ }
         }
     }
+    private func queuedPreparationTarget() -> String? {
+        let repeats = isPersonalFM ? fmRepeatOne : mode == .repeatOne
+        guard let index = QueueNavigation.forward(in: queue, selected: activeEntry, repeats: repeats) else { return nil }
+        if repeats { return isUnavailable(queue[index].track) ? nil : queue[index].track.id }
+        return queue[index...].first { !isUnavailable($0.track) }?.track.id
+    }
+
     private func cancelPreparation() {
-        nextPreparation?.cancel(); nextPreparation = nil; nextPreparationID = nil; audio.cancelPrewarm()
+        preparation.cancelResolution(); audio.cancelPrewarm()
         lyrics.cancelPreparation(); LyricsArtworkPreparation.shared.setWarmTargets([])
     }
     private func prepareVisuals(_ track: LocalTrack) {
@@ -124,10 +85,23 @@ final class PlayerSession: ObservableObject {
     #endif
     let lyrics = LyricsState()
     let chorus = ChorusState()
-    @Published var sidebarOpen = false
-    @Published var queueOpen = false
+    let windowPresentation = WindowPanelPresentation()
+    var sidebarOpen: Bool {
+        get { windowPresentation.sidebarOpen }
+        set { windowPresentation.sidebarOpen = newValue }
+    }
+    var queueOpen: Bool {
+        get { windowPresentation.queueOpen }
+        set { windowPresentation.queueOpen = newValue }
+    }
     @Published var directoryManagerOpen = false
     @Published var settingsOpen = false
+    @Published var menuBarPlaybackEnabled = PerformanceEnvironment.defaults.object(forKey: "menuBarPlaybackEnabled") == nil || PerformanceEnvironment.defaults.bool(forKey: "menuBarPlaybackEnabled") {
+        didSet { PerformanceEnvironment.defaults.set(menuBarPlaybackEnabled, forKey: "menuBarPlaybackEnabled") }
+    }
+    @Published var minimizeOnClose = PerformanceEnvironment.defaults.object(forKey: "minimizeOnClose") == nil || PerformanceEnvironment.defaults.bool(forKey: "minimizeOnClose") {
+        didSet { PerformanceEnvironment.defaults.set(minimizeOnClose, forKey: "minimizeOnClose") }
+    }
     @Published var localSourceView = false
     @Published private(set) var enabledFolders: Set<UUID>?
     @Published private(set) var listeningRecords: [ListeningRecord] = []
@@ -216,7 +190,7 @@ final class PlayerSession: ObservableObject {
         var sourceKind: OnlinePageKind? = nil
     }
     private var pendingQueue: PendingPlayback?
-    private var compact: Bool { (window?.contentLayoutRect.width ?? 1440) < 900 }
+    private var windowPresentationChanges: AnyCancellable?
     init(store: FolderStore = FolderStore(), online: OnlineSession = OnlineSession(), onlineAudioSource: (@MainActor (OnlineTrackInfo) async throws -> (url: URL, expires: Date))? = nil) {
         self.online = online
         if let onlineAudioSource {
@@ -232,6 +206,7 @@ final class PlayerSession: ObservableObject {
         }
         self.store = store
         sessionStore = SessionStore(url: store.url.deletingLastPathComponent().appendingPathComponent("session-v1.json"))
+        windowPresentationChanges = windowPresentation.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }
         // Progress ticks belong to the progress view, not the entire browser/queue.
         audioChanges = Publishers.MergeMany([
             audio.$current.map { _ in () }.eraseToAnyPublisher(),
@@ -266,61 +241,61 @@ final class PlayerSession: ObservableObject {
         audio.onUserPause = { [weak self] in self?.cancelFMRequests(); self?.cancelPreparation(); self?.cancelRecovery() }
         audio.onSeekRequested = { [weak self] in self?.cancelFMRequests(); self?.cancelRecovery() }
         audio.onCandidateCancelled = { [weak self] in self?.pendingQueue = nil }
-        audio.onCommit = { [weak self] track in
-            if let self {
-                self.lyrics.load(track,online:self.online)
-                let neteaseSongID = track.online.flatMap { $0.platform == .netease ? $0.songID : nil }
-                self.chorus.load(songID: neteaseSongID) { [online = self.online] in try await online.chorus($0) }
-            }
-            guard let self, let pending = self.pendingQueue, pending.trackID == track.id else { return }
-            // Commit the recovery intent together with the queue. Waiting until
-            // its suspended task resumes leaves a committed song looking pending
-            // to an immediately following Previous/Next action.
-            self.recovery = nil; self.targetedTrack = nil
-            let changedEntry = self.activeEntry != pending.selected
-            self.queue = pending.entries
-            if let order = self.pendingReferenceOrder {
-                self.referenceOrder = order.isEmpty ? nil : order
-                self.referencePlayOrder = self.mode == .shuffle ? [track.id] + order.filter { $0 != track.id }.shuffled() : order
-                self.pendingReferenceOrder = nil
-            } else if pending.sourceOrder != nil && pending.sourceKind != self.queueSourceKind {
-                self.referenceOrder = nil; self.referencePlayOrder = nil
-            }
-            if let source = pending.sourceOrder {
-                self.sourceOrder = source; self.history = []; self.historyCursor = -1
-                if let title = pending.sourceTitle { self.queueTitle = title }
-                self.queueSourceKind = pending.sourceKind
-            }
-            self.online.recordPlaylistPlayback(source: self.queueSourceKind)
-            self.activeEntry = pending.selected
-            if self.queueSourceKind == .personalFM {
-                self.queueOpen = false
-                if let selection = self.pendingFMSelection { self.referenceOrder = nil; self.referencePlayOrder = nil; self.fm.commit(selection); self.pendingFMSelection = nil; self.fmExcluded = []; self.following = false; self.lyricsOpen = true; self.dismissPanels() }
-                self.fmStarting = false; self.fmStartTask = nil
-                self.queue.removeAll { self.fmExcluded.contains($0.track.id) && $0.id != self.activeEntry }
-                self.sourceOrder.removeAll { self.fmExcluded.contains($0.track.id) && $0.id != self.activeEntry }
-                self.trimFMHistory()
-            } else { self.cancelFMRequests(); self.fmExcluded = [] }
-            self.pendingQueue = nil
-            if let cursor = pending.historyCursor { self.historyCursor = cursor }
-            else if changedEntry || pending.appendNavigation, let entry = self.queue.first(where: { $0.id == self.activeEntry }) {
-                self.history = Array(self.history.prefix(self.historyCursor + 1))
-                self.history.append(entry)
-                if self.history.count > 500 { self.history.removeFirst(self.history.count - 500) }
-                self.historyCursor = self.history.count - 1
-            }
-            self.listeningRecords.removeAll { $0.track.id == track.id }
-            self.listeningRecords.insert(ListeningRecord(playedAt: Date(), track: track), at: 0)
-            self.listeningRecords = Array(self.listeningRecords.prefix(self.historyLimit))
-            if self.following { _ = self.followPlaybackInBrowser(track, locate: false) }
-            self.persist()
-            self.refillFMIfNeeded()
-        }
+        audio.onCommit = { [weak self] track in self?.commitPlayback(track) }
         audio.onEnded = { [weak self] in
             guard let self, !self.audio.isLoading, self.recovery?.running != true else { return }
             self.step(1, automatic: true)
         }
     }
+    private func commitPlayback(_ track: LocalTrack) {
+        lyrics.load(track, online: online)
+        let neteaseSongID = track.online.flatMap { $0.platform == .netease ? $0.songID : nil }
+        chorus.load(songID: neteaseSongID) { [online] in try await online.chorus($0) }
+        guard let pending = pendingQueue, pending.trackID == track.id else { return }
+        // Commit the recovery intent together with the queue. Waiting until
+        // its suspended task resumes leaves a committed song looking pending
+        // to an immediately following Previous/Next action.
+        recovery = nil; targetedTrack = nil
+        let changedEntry = activeEntry != pending.selected
+        queue = pending.entries
+        if let order = pendingReferenceOrder {
+            referenceOrder = order.isEmpty ? nil : order
+            referencePlayOrder = mode == .shuffle ? [track.id] + order.filter { $0 != track.id }.shuffled() : order
+            pendingReferenceOrder = nil
+        } else if pending.sourceOrder != nil && pending.sourceKind != queueSourceKind {
+            referenceOrder = nil; referencePlayOrder = nil
+        }
+        if let source = pending.sourceOrder {
+            sourceOrder = source; history = []; historyCursor = -1
+            if let title = pending.sourceTitle { queueTitle = title }
+            queueSourceKind = pending.sourceKind
+        }
+        online.recordPlaylistPlayback(source: queueSourceKind)
+        activeEntry = pending.selected
+        if queueSourceKind == .personalFM {
+            queueOpen = false
+            if let selection = pendingFMSelection { referenceOrder = nil; referencePlayOrder = nil; fm.commit(selection); pendingFMSelection = nil; fmExcluded = []; following = false; lyricsOpen = true; dismissPanels() }
+            fmStarting = false; fmStartTask = nil
+            queue.removeAll { fmExcluded.contains($0.track.id) && $0.id != activeEntry }
+            sourceOrder.removeAll { fmExcluded.contains($0.track.id) && $0.id != activeEntry }
+            trimFMHistory()
+        } else { cancelFMRequests(); fmExcluded = [] }
+        pendingQueue = nil
+        if let cursor = pending.historyCursor { historyCursor = cursor }
+        else if changedEntry || pending.appendNavigation, let entry = queue.first(where: { $0.id == activeEntry }) {
+            history = Array(history.prefix(historyCursor + 1))
+            history.append(entry)
+            if history.count > 500 { history.removeFirst(history.count - 500) }
+            historyCursor = history.count - 1
+        }
+        listeningRecords.removeAll { $0.track.id == track.id }
+        listeningRecords.insert(ListeningRecord(playedAt: Date(), track: track), at: 0)
+        listeningRecords = Array(listeningRecords.prefix(historyLimit))
+        if following { _ = followPlaybackInBrowser(track, locate: false) }
+        persist()
+        refillFMIfNeeded()
+    }
+
     func restore() {
         do {
             folders = try store.load()
@@ -352,10 +327,10 @@ final class PlayerSession: ObservableObject {
     }
     func toggleSidebar() {
         if !sidebarOpen { localSourceView = false }
-        sidebarOpen.toggle(); if compact && sidebarOpen { queueOpen = false } }
+        windowPresentation.toggleSidebar(width: window?.contentLayoutRect.width ?? 1440)
+    }
     func toggleQueue() {
-        guard queueEditingAllowed else { queueOpen = false; return }
-        queueOpen.toggle(); if compact && queueOpen { sidebarOpen = false }
+        windowPresentation.toggleQueue(width: window?.contentLayoutRect.width ?? 1440, allowed: queueEditingAllowed)
     }
     func toggleLyrics() {
         if lyricsOpen && queueOpen { queueOpen = false; return }
@@ -409,7 +384,7 @@ final class PlayerSession: ObservableObject {
         guard queueEditingAllowed, let record = listeningRecords.first(where: { $0.id == id }) else { return }
         if audio.current?.id == record.track.id, pendingQueue == nil, !audio.isLoading,
            audio.failures[record.track.id] == nil {
-            if !audio.isPlaying { audio.toggle() }
+            audio.seek(0, play: true)
             return
         }
         let index: Int
@@ -566,17 +541,7 @@ final class PlayerSession: ObservableObject {
                 let result = try await withTaskCancellationHandler { try await worker.value } onCancel: { worker.cancel() }
                 guard let self, !Task.isCancelled, self.scanRevision == revision else { return }
                 self.scanning = false
-                if let selection {
-                    guard !result.tracks.isEmpty && result.inaccessibleFolderIDs.isEmpty else {
-                        self.notice = result.inaccessibleFolderIDs.isEmpty ? "所选目录及其子目录没有可识别的歌曲文件" : "所选目录无法访问，请重新授权后确认。"
-                        return
-                    }
-                    self.enabledFolders = selection; self.directoryManagerOpen = false
-                }
-                self.applyScanResult(result)
-                let warnings = sourceWarnings + result.warnings
-                if !warnings.isEmpty { self.notice = warnings.prefix(3).joined(separator: "\n") }
-                else if result.tracks.isEmpty { self.notice = "目录及其子目录没有可识别的音频。" }
+                self.commitDirectoryScan(result, activating: selection, sourceWarnings: sourceWarnings)
             } catch is CancellationError { }
             catch {
                 guard let self, !Task.isCancelled, self.scanRevision == revision else { return }
@@ -584,6 +549,21 @@ final class PlayerSession: ObservableObject {
             }
         }
     }
+    private func commitDirectoryScan(_ result: ScanResult, activating selection: Set<UUID>?, sourceWarnings: [String]) {
+        if let selection {
+            guard !result.tracks.isEmpty && result.inaccessibleFolderIDs.isEmpty else {
+                notice = result.inaccessibleFolderIDs.isEmpty ? "所选目录及其子目录没有可识别的歌曲文件" : "所选目录无法访问，请重新授权后确认。"
+                return
+            }
+            enabledFolders = selection
+            directoryManagerOpen = false
+        }
+        applyScanResult(result)
+        let warnings = sourceWarnings + result.warnings
+        if !warnings.isEmpty { notice = warnings.prefix(3).joined(separator: "\n") }
+        else if result.tracks.isEmpty { notice = "目录及其子目录没有可识别的音频。" }
+    }
+
     // One commit point for the library, existing queue and pending queue snapshot.
     func applyScanResult(_ result: ScanResult) {
         cancelPreparation()
@@ -730,26 +710,25 @@ final class PlayerSession: ObservableObject {
             }
         }
         if direction > 0 && queueEditingAllowed {
-            while let id = manuallyQueued.first {
-                manuallyQueued.removeFirst()
-                guard let index = queue.firstIndex(where: { $0.id == id }), !isUnavailable(queue[index].track) else { continue }
+            if let insert = QueueNavigation.inserted(in: queue, requested: manuallyQueued, unavailable: isUnavailable) {
+                manuallyQueued.removeFirst(insert.request + 1)
                 if referenceResumeTrack == nil, let current = audio.current, referenceOrder?.contains(current.id) == true {
                     referenceResumeTrack = current.id
                 }
                 referenceStep?.cancel()
-                startRecovery(entries: queue, index: index, title: queueTitle, kind: queueSourceKind, forceFollow: !automatic)
+                startRecovery(entries: queue, index: insert.index, title: queueTitle, kind: queueSourceKind, forceFollow: !automatic)
                 return
             }
+            manuallyQueued.removeAll()
         }
         let repeatsCurrent = automatic && mode == .repeatOne
         if !isPersonalFM, let canonical = referenceOrder, let current = targetedTrack ?? audio.current,
-           let currentID = (!repeatsCurrent ? referenceResumeTrack : nil) ?? (canonical.contains(current.id) ? current.id : nil) {
+           let destination = QueueNavigation.referenceStart(
+               canonical: canonical, order: mode == .shuffle ? (referencePlayOrder ?? canonical) : canonical,
+               current: current.id, resume: referenceResumeTrack, direction: direction, repeats: repeatsCurrent
+           ) {
             if !repeatsCurrent { referenceResumeTrack = nil }
             let order = mode == .shuffle ? (referencePlayOrder ?? canonical) : canonical
-            guard let index = order.firstIndex(of: currentID), !order.isEmpty else { return }
-            let destination: Int
-            if automatic && mode == .repeatOne { destination = index }
-            else { destination = index + direction }
             guard order.indices.contains(destination) else {
                 if targetedTrack != nil || stopAtUnavailableEnd { notice = "当前队列暂无可播放的歌曲" }
                 return
@@ -799,21 +778,17 @@ final class PlayerSession: ObservableObject {
         cancelRecovery()
         guard !entries.isEmpty else { return }
         if direction < 0 {
-            var cursor = historyCursor - (hadTarget || audio.isLoading ? 0 : 1)
-            while cursor >= 0 {
-                if let entry = entries.first(where: { $0.id == history[cursor].id }), !isUnavailable(entry.track) {
-                    startRecovery(entries: entries, index: entries.firstIndex(where: { $0.id == entry.id })!, source: source, title: sourceTitle, kind: sourceKind, cursor: cursor); return
-                }
-                cursor -= 1
+            let cursor = historyCursor - (hadTarget || audio.isLoading ? 0 : 1)
+            if let previous = QueueNavigation.previous(in: entries, history: history, from: cursor, unavailable: isUnavailable) {
+                startRecovery(entries: entries, index: previous.index, source: source, title: sourceTitle, kind: sourceKind, cursor: previous.cursor)
             }
             return
         }
-        if automatic && mode == .repeatOne && !isPersonalFM, let index = entries.firstIndex(where: { $0.id == selected }) {
+        if automatic && mode == .repeatOne && !isPersonalFM, let index = QueueNavigation.forward(in: entries, selected: selected, repeats: true) {
             startRecovery(entries: [entries[index]], index: 0, source: source, title: sourceTitle, kind: sourceKind, forceFollow: false, preserveQueue: entries)
             return
         }
-        let next = (entries.firstIndex(where: { $0.id == selected }) ?? -1) + 1
-        guard entries.indices.contains(next) else { if automatic { notice = "已播放到队列末尾" }; return }
+        guard let next = QueueNavigation.forward(in: entries, selected: selected, repeats: false) else { if automatic { notice = "已播放到队列末尾" }; return }
         startRecovery(entries: entries, index: next, source: source, title: sourceTitle, kind: sourceKind, forceFollow: !automatic)
     }
     func cancelRecovery() {
@@ -856,7 +831,9 @@ final class PlayerSession: ObservableObject {
         }
         let entry = entries[target]
         LyricsPerformanceDiagnostics.shared.begin(entry.track, source: "session.candidate")
-        nextPreparation?.cancel(); nextPreparation = nil; nextPreparationID = nil
+        // The audio layer may promote an already-warmed candidate. Cancel
+        // metadata resolution here, leaving that warm audio available.
+        preparation.cancelResolution()
         let revision = recoveryRevision
         recovery = PlaybackRecovery(entries: entries, source: source, title: title, kind: kind,
                                     queueIndex: entries.firstIndex(where: { $0.id == activeEntry }) ?? (target - 1),
@@ -964,9 +941,21 @@ final class PlayerSession: ObservableObject {
     private func persist() {
         refreshPreparation()
         guard persistenceAllowed else { return }
-        do { try sessionStore.save(SessionDocument(queue: queue, active: activeEntry, history: history, cursor: historyCursor, mode: mode, sourceOrder: sourceOrder, listeningRecords: persistHistory ? listeningRecords : [], persistHistory: persistHistory, historyLimit: historyLimit, enabledFolders: enabledFolders.map(Array.init), queueTitle: queueTitle, queueSourceKind: queueSourceKind, manuallyQueued: manuallyQueued, referenceResumeTrack: referenceResumeTrack, referenceOrder: referenceOrder, referencePlayOrder: referencePlayOrder, personalFMSelection: fm.selection)) }
+        do { try sessionStore.save(committedSessionDocument()) }
         catch { notice = "保存队列失败：\(error.localizedDescription)" }
     }
+
+    private func committedSessionDocument() -> SessionDocument {
+        SessionDocument(queue: queue, active: activeEntry, history: history, cursor: historyCursor,
+                        mode: mode, sourceOrder: sourceOrder,
+                        listeningRecords: persistHistory ? listeningRecords : [],
+                        persistHistory: persistHistory, historyLimit: historyLimit,
+                        enabledFolders: enabledFolders.map(Array.init), queueTitle: queueTitle,
+                        queueSourceKind: queueSourceKind, manuallyQueued: manuallyQueued,
+                        referenceResumeTrack: referenceResumeTrack, referenceOrder: referenceOrder,
+                        referencePlayOrder: referencePlayOrder, personalFMSelection: fm.selection)
+    }
+
     private func cancelFMRequests() {
         fmIntent = UUID(); fmStartTask?.cancel(); fmStartTask = nil; fmRefillTask?.cancel(); fmRefillTask = nil
         fm.cancel(); fmStarting = false; pendingFMSelection = nil; fmRefillNotice = nil; fmRefillBlocked = false

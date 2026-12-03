@@ -166,6 +166,16 @@ func queueInteractionTests() throws {
 }
 
 @MainActor func queuePresentationTests() throws {
+    let panels = WindowPanelPresentation()
+    panels.toggleSidebar(width: 899)
+    panels.toggleQueue(width: 899, allowed: true)
+    try check(!panels.sidebarOpen && panels.queueOpen)
+    panels.toggleSidebar(width: 900)
+    try check(panels.sidebarOpen && panels.queueOpen)
+    panels.resize(width: 899)
+    try check(!panels.sidebarOpen && panels.queueOpen)
+    panels.toggleQueue(width: 900, allowed: false)
+    try check(!panels.queueOpen)
     let root = try temporaryDirectory()
     let session = PlayerSession(store:FolderStore(url:root.appendingPathComponent("folders.json")))
     defer { session.shutdown() }
@@ -191,6 +201,11 @@ func directoryConfirmationAndHistorySettings() async throws {
     try session.importDirectories([empty], activate: false)
     try check(session.tracks.map(\.id) == original && session.activeFolderIDs == active)
     session.directoryManagerOpen = true
+    session.activateFolders([session.folders.last!.id])
+    try check(session.scanning)
+    session.cancelScan()
+    try check(!session.scanning && session.directoryManagerOpen)
+    try check(session.tracks.map(\.id) == original && session.activeFolderIDs == active)
     session.activateFolders([session.folders.last!.id])
     try check(session.directoryManagerOpen)
     try await waitUntil { !session.scanning }

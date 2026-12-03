@@ -101,9 +101,8 @@ struct LyricCoverage {
     var sweepOffset:CGFloat = 0; var sweepLength:CGFloat = 0
     func progress(at time:Double,active:Bool) -> Double {
         guard word.timed else { return active ? 1 : 0 }
-        // A zero-duration timed mark lights at its timestamp, not at line onset.
-        guard word.end>word.start else { return time >= word.start ? 1 : 0 }
-        let fraction = min(1,max(0,(time-word.start)/(word.end-word.start)))
+        let fraction = LyricTiming.wordProgress(word, at: time)
+        guard word.end > word.start else { return fraction }
         let traveled = fraction*Double(sweepLength)
         return min(1,max(0,(traveled-Double(sweepOffset))/Double(max(0.001,end-start))))
     }

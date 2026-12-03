@@ -1527,6 +1527,49 @@ func carouselFiniteFailureRecovery() async throws {
 }
 
 @MainActor
+func sourceSwitchDoesNotBindPreviousCover() async throws {
+    let context = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    context.setFillColor(CGColor(red: 0.25, green: 0.65, blue: 0.8, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: 32, height: 32))
+    let bytes = NSMutableData()
+    let writer = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil)!
+    CGImageDestinationAddImage(writer, context.makeImage()!, nil)
+    try check(CGImageDestinationFinalize(writer))
+    FrontierArtworkProtocol.reset(data: bytes as Data)
+    let config = URLSessionConfiguration.ephemeral
+    config.protocolClasses = [FrontierArtworkProtocol.self]
+    let session = URLSession(configuration: config)
+    defer { session.invalidateAndCancel() }
+    let store = BrowseArtworkStore(session: session)
+    let browser = MusicBrowser(), previous = browser.layout, folder = UUID()
+    browser.setLayout(.carousel)
+    defer { browser.setLayout(previous) }
+    let scene = BrowseCanvas(frame: CGRect(x: 0, y: 0, width: 1440, height: 900), artworkStore: store)
+    let window = NSWindow(contentRect: scene.bounds, styleMask: [.titled], backing: .buffered, defer: false)
+    window.isReleasedWhenClosed = false; window.contentView = scene; window.makeKeyAndOrderFront(nil)
+    defer { scene.dispose(); window.close() }
+
+    func show(_ source: String) {
+        let track = LocalTrack(id: "shared-track", folderID: folder, url: URL(fileURLWithPath: "/cover.wav"),
+                               title: "Shared", artist: "", album: "", duration: 1,
+                               coverURL: URL(string: "https://frontier.test/" + source), playable: true)
+        browser.switchSource("playlist/" + source, intent: .root)
+        scene.configure(tracks: [track], browser: browser, reduceMotion: true, play: { _ in })
+    }
+    show("old-source")
+    try await waitUntil { FrontierArtworkProtocol.paths.contains("/old-source") }
+    show("new-source")
+    try await waitUntil { FrontierArtworkProtocol.paths.contains("/new-source") }
+    try FrontierArtworkProtocol.complete("/old-source")
+    try check(scene.validationSnapshot().loadedPixels["shared-track", default: 0] == 0)
+    try FrontierArtworkProtocol.complete("/new-source")
+    try await waitUntil { scene.validationSnapshot().loadedPixels["shared-track", default: 0] > 0 }
+    try check(scene.validationSnapshot().source == "playlist/new-source")
+    print("PASS source switch rejects a previous cover for the same track ID")
+}
+
+@MainActor
 func carouselOutOfOrderCoversFillInPlace() async throws {
     let context = CGContext(data: nil, width: 32, height: 32, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
     let bytes = NSMutableData(), writer = CGImageDestinationCreateWithData(bytes, "public.png" as CFString, 1, nil)!

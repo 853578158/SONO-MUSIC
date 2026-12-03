@@ -88,6 +88,23 @@ enum OnlineAuthentication: Equatable {
     case signedOut, restoring, verified, offlineCache
 }
 
+enum SongFavoriteState: Equatable {
+    case unavailable, signedOut, loading, needsLoad
+    case known(Bool, updating: Bool)
+
+    var isFavorite: Bool? {
+        guard case .known(let value, _) = self else { return nil }
+        return value
+    }
+
+    var canAct: Bool {
+        switch self {
+        case .needsLoad, .known(_, updating: false): true
+        default: false
+        }
+    }
+}
+
 @MainActor
 final class OnlineSession: ObservableObject {
     @Published private(set) var qqAccounts: [OnlineAccount] = []
@@ -701,26 +718,14 @@ final class OnlineSession: ObservableObject {
     func cancelLogin() { qrState = .idle; loginRevision = UUID(); loginTask?.cancel(); loginTask = nil; qrImage = nil; accountLoading = false; verificationTask?.cancel(); verificationTask = nil; if authentication == .restoring { authentication = account == nil ? .signedOut : .offlineCache } }
     private func commitLogin(_ value: String, profile: OnlineAccount, selectingAccount: Bool = false, fromQRScan: Bool = false) async throws {
         let sameAccount = activePlatform == .netease && account?.id == profile.id
-        let foreground = requestedPage ?? page.flatMap { browser.sourceKey == $0.kind.key ? $0 : nil }
-        let publicPage: OnlinePage? = foreground.flatMap { value in
-            switch value.kind { case .search, .classifiedSearch, .album, .artist, .artistAlbums: return value; default: return nil }
-        }
+        let destination = sameAccount || fromQRScan ? nil : accountSwitchDestination()
         if !sameAccount {
-            let location = browser.location, draft = searchDraft
             let selectAccountPage = selectingAccount || startupSelectionPending || (startupCachedPageKey != nil && browser.sourceKey == startupCachedPageKey)
-            // Withdraw the old owner's cache before any new-owner disk/keychain IO.
-            // The validating login owns this reset and must not cancel itself.
             resetAccount(clearPlayback: account != nil, preservingLogin: true)
             credentials.invalidateSnapshot()
             PerformanceEnvironment.defaults.removeObject(forKey: activeQQAccountKey)
-            activePlatform = .netease; cookie = value; account = profile; cachedPagesOwner = profile.id
-            startupSelectionPending = publicPage == nil && selectAccountPage
-            if let publicPage, !fromQRScan {
-                pages[publicPage.kind.key] = publicPage
-                open(publicPage.kind, title: publicPage.title)
-                if location.source == publicPage.kind.key { browser.location = location }
-                searchDraft = draft
-            }
+            activePlatform = .netease; cookie = value; account = profile
+            startupSelectionPending = destination == nil && selectAccountPage
         }
         let revision = accountRevision
         let cacheStart = BrowseDiagnostics.shared.start()
@@ -747,7 +752,12 @@ final class OnlineSession: ObservableObject {
             cachedPages = document.pages; cachedPagesOwner = profile.id
             playlists = document.playlists
         }
-        if fromQRScan {
+        if let destination {
+            // Carry only the route and focus across owners. The destination
+            // resolves against the new owner's cache and current credentials.
+            open(destination.kind, title: destination.title, focus: destination.focus)
+            searchDraft = destination.draft
+        } else if fromQRScan {
             startupSelectionPending = true
             if let first = playlists.first { open(.playlist(first.id), title: first.name) }
         } else if !sameAccount {
@@ -759,6 +769,17 @@ final class OnlineSession: ObservableObject {
         if sameAccount, let page, page.isCached, !page.canReuseCompletePage(), !loading { loadPage() }
         if let persistenceNotice { notice = persistenceNotice }
     }
+    private func accountSwitchDestination() -> (kind: OnlinePageKind, title: String, focus: String?, draft: String)? {
+        guard let foreground = requestedPage ?? page.flatMap({ browser.sourceKey == $0.kind.key ? $0 : nil }) else { return nil }
+        switch foreground.kind {
+        case .search, .classifiedSearch, .album, .artist, .artistAlbums:
+            let focus = browser.sourceKey == foreground.kind.key ? browser.location.anchor : requestedFocus
+            return (foreground.kind, foreground.title, focus, searchDraft)
+        default:
+            return nil
+        }
+    }
+
     private func selectStartupPlaylist() {
         guard startupSelectionPending, page == nil, let first = playlists.first else { return }
         browser.startupRecoverySource = "playlist/" + first.id
@@ -788,7 +809,7 @@ final class OnlineSession: ObservableObject {
         cancelWarm(); cancelFilter(); if !preservingLogin { cancelLogin() }; pageTask?.cancel(); playlistTask?.cancel(); suggestTask?.cancel()
         startupCachedPageKey = nil; browser.startupRecoverySource = nil
         cookie = ""; account = nil; authentication = preservingLogin ? .restoring : .signedOut; playlists = []; playlistsMore = false; browser.sourceTotal = 0; browser.sourceOrderedIDs = []; browser.sourceOrdinals = [:]; browser.sourceOwner = "local"; page = nil; requestedPage = nil; pages = [:]; cachedPages = []; cachedPagesOwner = nil; artistAvatars = [:]; browser.clearOnlineLocations()
-        qrImage = nil; suggestions = []; searchDraft = ""; loading = false; playlistsLoading = false
+        qrImage = nil; suggestions = []; searchDraft = ""; notice = nil; loading = false; playlistsLoading = false
         if clearPlayback { onAccountReset?() } else { onAuthenticationChange?() }
         onPageChange?()
     }
@@ -872,6 +893,21 @@ final class OnlineSession: ObservableObject {
             guard accountRevision == revision, !Task.isCancelled else { return nil }
             return "QQ 音乐歌单更新未确认：" + error.localizedDescription
         }
+    }
+
+    func favoriteState(for track: LocalTrack) -> SongFavoriteState {
+        guard let info = track.online, info.platform == activePlatform else { return .unavailable }
+        guard authentication == .verified else { return .signedOut }
+        if favoritesLoading { return .loading }
+        guard let favoriteIDs else { return .needsLoad }
+        return .known(favoriteIDs.contains(info.songID), updating: songOperations.contains("favorites"))
+    }
+
+    func setFavorite(_ track: LocalTrack, liked: Bool, owner: String?) async -> String? {
+        guard let owner, account?.id == owner, let song = track.online?.songID,
+              favoriteState(for: track) == .known(!liked, updating: false) else { return nil }
+        if activePlatform == .qq { return await editQQSong(song, directory: 201, add: liked) }
+        return await toggleFavorite(song)
     }
 
     func toggleFavorite(_ song: String) async -> String? {

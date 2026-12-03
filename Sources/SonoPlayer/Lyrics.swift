@@ -187,7 +187,19 @@ actor CommunityLyrics {
     }
 }
 @MainActor final class LyricsState: ObservableObject {
-    @Published var document = LyricDocument() { didSet { documentRevision &+= 1 } }
+    @Published var document = LyricDocument() {
+        didSet {
+            documentRevision &+= 1
+            timing = LyricTiming(lines: document.lines)
+        }
+    }
+    private var timing = LyricTiming(lines: [])
+
+    func menuBarLine(trackID currentTrackID: String?, at time: Double) -> LyricLine? {
+        guard let currentTrackID, currentTrackID == trackID else { return nil }
+        let active = timing.activeLineIndices(at: time)
+        return (active.first { !document.lines[$0].background } ?? active.first).map { document.lines[$0] }
+    }
     private(set) var documentRevision: UInt64 = 0; @Published var status = ""; @Published var source = ""; @Published var error: String?
     let community = CommunityLyrics.shared
     let providers = LyricProviders()

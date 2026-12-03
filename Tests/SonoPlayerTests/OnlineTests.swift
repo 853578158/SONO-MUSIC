@@ -698,26 +698,35 @@ func mismatchedOwnerKeepsLatestPublicPage() async throws {
         let song = OnlineSong(try OnlineJSON(data: Data(songJSON(1).utf8))).track
         let playlist = OnlinePlaylist(try OnlineJSON(data: Data(#"{"id":"P","name":"Fixture","trackCount":1}"#.utf8)))
         try cache.save(OnlineCache.Document(playlists: [playlist], pages: [OnlinePage(kind: .playlist("P"), title: "Fixture", tracks: [song], total: 1, isCached: true)]), owner: "42")
-        let model = OnlineSession(client: mockClient([
-            .init(body: #"{"code":200,"profile":{"userId":99,"nickname":"New owner"}}"#, delay: 0.25),
-            .init(body: searchJSON([2], total: 1)),
-            .init(body: #"{"code":200,"playlist":[],"more":false}"#)
-        ]), credentials: credentials, cache: cache)
+        let client = mockClient([.init(body: #"{"code":200,"profile":{"userId":99,"nickname":"New owner"}}"#, delay: 0.25)])
+        OnlineMockProtocol.state.lock.withLock {
+            OnlineMockProtocol.state.suggestionReplies = [
+                "/eapi/cloudsearch/pc": [.init(body: searchJSON([2], total: 1)), .init(body: searchJSON([3], total: 1))],
+                "/weapi/user/playlist": [.init(body: #"{"code":200,"playlist":[],"more":false}"#)]
+            ]
+        }
+        let model = OnlineSession(client: client, credentials: credentials, cache: cache)
         defer { model.shutdown() }
+        var previousOwnerPublished = false
+        model.onPageChange = {
+            if model.account?.id == "99", model.page?.tracks.contains(where: { $0.id == "netease/2" }) == true {
+                previousOwnerPublished = true
+            }
+        }
         model.restore()
         try await waitUntil { OnlineMockProtocol.state.lock.withLock { !OnlineMockProtocol.state.paths.isEmpty } }
         if bound { try await waitUntil { model.page != nil } }
         model.search("public")
         try await waitUntil { model.page?.kind == .search("public") && !model.loading }
         if local { model.showLocal() }
-        try await waitUntil { model.authentication == .verified && !model.playlistsLoading }
-        try check(model.account?.id == "99")
+        try await waitUntil { model.authentication == .verified && !model.playlistsLoading && !model.loading }
+        try check(model.account?.id == "99" && !previousOwnerPublished)
         if local { try check(model.browser.sourceKey == "local" && model.page == nil) }
         else {
             try check(model.page?.kind == .search("public"))
             let trackIDs = model.page?.tracks.map(\.id) ?? []
             let source = model.browser.sourceKey
-            guard trackIDs == ["netease/2"], source == "search/public" else {
+            guard trackIDs == ["netease/3"], source == "search/public" else {
                 throw CheckFailure.failed("Public search after account restore (bound: \(bound)): tracks \(trackIDs), source \(source)")
             }
         }
@@ -834,10 +843,20 @@ func onlineSongActions() async throws {
     model.loadFavorites()
     try await waitUntil { !model.favoritesLoading }
     try check(model.favoriteIDs == ["2"])
-    let liked = await model.toggleFavorite("3")
+    let menuTrack = try OnlineSong(OnlineJSON(data: Data(songJSON(3).utf8))).track
+    let consoleTrack = try OnlineSong(OnlineJSON(data: Data(songJSON(3).utf8))).track
+    var sameIDOnQQ = consoleTrack
+    sameIDOnQQ.online?.storedPlatform = .qq
+    try check(model.favoriteState(for: menuTrack) == .known(false, updating: false))
+    try check(model.favoriteState(for: sameIDOnQQ) == .unavailable)
+    let liked = await model.setFavorite(menuTrack, liked: true, owner: account.id)
     try check(liked == "已收藏" && model.favoriteIDs == ["2", "3"])
-    let unliked = await model.toggleFavorite("3")
+    try check(model.favoriteState(for: consoleTrack).isFavorite == true)
+    let duplicateLike = await model.setFavorite(consoleTrack, liked: true, owner: account.id)
+    try check(duplicateLike == nil)
+    let unliked = await model.setFavorite(consoleTrack, liked: false, owner: account.id)
     try check(unliked == "已取消收藏" && model.favoriteIDs == ["2"])
+    try check(model.favoriteState(for: menuTrack).isFavorite == false)
     let failed = await model.toggleFavorite("3")
     try check(failed?.hasPrefix("收藏未能保存") == true && model.favoriteIDs == ["2"])
     let added = await model.addSong("3", to: "10")
@@ -1730,4 +1749,121 @@ func unifiedArtistSearchCategory() async throws {
     try await waitUntil { !model.loading }
     try check(model.browser.location.anchor == id)
     print("PASS unified artist category, entity quick list, cached category return and tab order")
+}
+
+@MainActor
+func searchCollectionReturnPreservesLocation() async throws {
+    let artistSearch = #"{"code":200,"result":{"artistCount":1,"artists":[{"id":71,"name":"Test Artist"}]}}"#
+    let playlistSearch = #"{"code":200,"result":{"playlistCount":1,"playlists":[{"id":81,"name":"Test Playlist"}]}}"#
+    let playlist = "{\"code\":200,\"playlist\":{\"trackIds\":[{\"id\":3}],\"tracks\":[" + songJSON(3) + "]}}"
+    let client = mockClient([
+        .init(body: #"{"code":200,"songs":[],"total":0}"#),
+        .init(body: #"{"code":200,"artist":{"id":71},"hotSongs":[]}"#),
+        .init(body: #"{"code":200,"data":{}}"#),
+        .init(body: playlistSearch),
+        .init(body: playlist)
+    ])
+    OnlineMockProtocol.state.lock.withLock { OnlineMockProtocol.state.artistReplies = [.init(body: artistSearch)] }
+    let model = OnlineSession(searchCoverPreparation: { _, _, _ in }, client: client, cache: OnlineCache(root: try temporaryDirectory()))
+    defer { model.shutdown() }
+    for category in [SearchCategory.artists, .playlists] {
+        model.search("query", category: category)
+        try await waitUntil { !model.loading }
+        let origin = OnlinePageKind.classifiedSearch("query", category)
+        let entity = try (model.page?.browseItems.first?.entity).unwrap("Missing search result for \(category)")
+        model.browser.location.anchor = entity.id
+        let history = model.backStack.count
+        model.openEntity(entity)
+        try await waitUntil { !model.loading }
+        try check(model.page?.kind == entity.destination && model.page?.cachedAt != nil)
+        model.back()
+        try check(model.page?.kind == origin && model.browser.sourceKey == origin.key)
+        try check(model.browser.location.anchor == entity.id && model.backStack.count == history)
+    }
+    print("PASS search returns from artist and playlist with original result, selection and history")
+}
+
+@MainActor
+func savedAccountSwitchRejectsPreviousContent() async throws {
+    let credentials = OnlineCredentialStore(service: "app.sono.validation.switch." + UUID().uuidString)
+    defer { try? credentials.save("") }
+    let previous = OnlineAccount(id: "42", name: "Old")
+    let replacement = OnlineAccount(id: "99", name: "New")
+    try credentials.saveSession("MUSIC_U=synthetic-new", account: replacement)
+    let client = mockClient([])
+    OnlineMockProtocol.state.lock.withLock {
+        OnlineMockProtocol.state.suggestionReplies = [
+            "/eapi/cloudsearch/pc": [
+                .init(body: searchJSON([2], total: 1)),
+                .init(body: searchJSON([9], total: 1), delay: 0.4),
+                .init(body: searchJSON([3], total: 1))
+            ],
+            "/weapi/nuser/account/get": [.init(body: #"{"code":200,"profile":{"userId":99,"nickname":"New"}}"#)],
+            "/weapi/user/playlist": [.init(body: #"{"code":200,"playlist":[],"more":false}"#)]
+        ]
+    }
+    let model = OnlineSession(client: client, credentials: credentials, cache: OnlineCache(root: try temporaryDirectory()))
+    defer { model.shutdown() }
+    model.validationAccount(previous, playlists: [], verifiedCookie: "MUSIC_U=synthetic-old")
+    model.search("original")
+    try await waitUntil { model.page?.tracks.first?.id == "netease/2" && !model.loading }
+    var observed: [String] = []
+    model.onPageChange = { if model.account?.id == "99" { observed += model.page?.tracks.map(\.id) ?? [] } }
+    model.search("latest")
+    try await waitUntil { OnlineMockProtocol.state.lock.withLock { OnlineMockProtocol.state.paths.filter { $0 == "/eapi/cloudsearch/pc" }.count == 2 } }
+    model.switchAccount(to: replacement.id)
+    try await waitUntil { model.account?.id == "99" && !model.accountLoading && !model.loading && !model.playlistsLoading }
+    try await Task.sleep(for: .milliseconds(450))
+    try check(model.page?.kind == .search("latest") && model.page?.tracks.map(\.id) == ["netease/3"])
+    try check(!observed.isEmpty && observed.allSatisfy { $0 == "netease/3" })
+    print("PASS account switch reloads route with new credentials and rejects previous content")
+}
+
+@MainActor
+func onlineInsertionRejectsLatePrewarm() async throws {
+    let root = try temporaryDirectory()
+    let audio = root.appendingPathComponent("fixture.wav")
+    try writeWave(audio, seconds: 30)
+    let client = mockClient([])
+    OnlineMockProtocol.state.lock.withLock {
+        OnlineMockProtocol.state.suggestionReplies = [
+            "/eapi/cloudsearch/pc": [.init(body: searchJSON([1, 2, 3], total: 3))]
+        ]
+    }
+    let online = OnlineSession(client: client, cache: OnlineCache(root: root.appendingPathComponent("cache")))
+    var lateWarm: CheckedContinuation<Void, Never>?
+    var delayed = false
+    let session = PlayerSession(store: FolderStore(url: root.appendingPathComponent("folders.json")),
+                                online: online, onlineAudioSource: { info in
+        if info.songID == "2" && !delayed {
+            delayed = true
+            await withCheckedContinuation { lateWarm = $0 }
+        }
+        return (audio, Date().addingTimeInterval(600))
+    })
+    defer {
+        lateWarm?.resume()
+        session.shutdown()
+    }
+    session.audio.volume = 0
+    online.search("architecture fixture")
+    try await waitUntil { online.page?.tracks.count == 3 && !online.loading }
+    let tracks = try (online.page?.tracks).unwrap("Missing online search fixture")
+    try check(tracks.count == 3)
+    session.onlineShowing = true
+    session.playQuickTrack(tracks[0])
+    try await waitUntil { session.audio.current?.id == tracks[0].id && lateWarm != nil }
+    session.queueTrackNext(tracks[2])
+    try await waitUntil { session.audio.validationWarmID == tracks[2].id && session.audio.validationWarmReady }
+    lateWarm?.resume()
+    lateWarm = nil
+    try await Task.sleep(for: .milliseconds(150))
+    try check(session.audio.validationWarmID == tracks[2].id && session.audio.validationWarmReady)
+    try check(session.audio.current?.id == tracks[0].id)
+    print("PASS late prewarm cannot replace the new warm target after editing")
+    session.step(1, automatic: true)
+    try await waitUntil { session.audio.current?.id == tracks[2].id && !session.audio.isLoading }
+    session.step(1, automatic: true)
+    try await waitUntil { session.audio.current?.id == tracks[1].id && !session.audio.isLoading }
+    print("PASS online insertion takes priority and resumes the original source")
 }

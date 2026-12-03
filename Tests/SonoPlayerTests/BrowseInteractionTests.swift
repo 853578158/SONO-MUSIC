@@ -812,7 +812,17 @@ func wallRapidSelectionCentersLatest() async throws {
         browser.expand(candidate.key, tracks: tracks, viewport: size); configure()
         CATransaction.flush()
         try await Task.sleep(for: .milliseconds(60))
-        // Production mouse-down interruption retains a camera preview.
+        let shown = try scene.validationPresentedFrames()[candidate.key].unwrap("Missing animated card")
+        let click = CGPoint(x: shown.midX, y: shown.midY)
+        let mouseDown = NSEvent.mouseEvent(with: .leftMouseDown, location: scene.convert(click, to: nil),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        scene.mouseDown(with: mouseDown)
+        try check(scene.validationSnapshot().keyboardFocus?.hasPrefix(candidate.key + "/") == true)
+        let mouseUp = NSEvent.mouseEvent(with: .leftMouseUp, location: scene.convert(click, to: nil),
+            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+            context: nil, eventNumber: 0, clickCount: 1, pressure: 0)!
+        scene.mouseUp(with: mouseUp)
         scene.validationInterruptLayout()
         let next = tracks[(tracks.firstIndex { $0.id == candidate.key }! + 1) % tracks.count]
         browser.expand(next.id, tracks: tracks, viewport: size); configure()
@@ -832,7 +842,7 @@ func browseResizeContinuity() async throws {
     let browser = MusicBrowser(), previous = browser.layout
     browser.setLayout(.wall)
     defer { browser.setLayout(previous) }
-    let window = SonoWindow(contentRect: CGRect(x: 0, y: 0, width: 1024, height: 720), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
+    let window = SonoWindow(session: PlayerSession(), contentRect: CGRect(x: 0, y: 0, width: 1024, height: 720), styleMask: [.titled, .closable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false; window.delegate = window
     let scene = BrowseCanvas(frame: CGRect(x: 0, y: 0, width: 1024, height: 720))
     window.contentView = scene; window.makeKeyAndOrderFront(nil)
@@ -1053,8 +1063,13 @@ func carouselRailSparseNavigation() async throws {
                    title: "Song \(index)", artist: "Artist", album: "", duration: 10, coverURL: nil, playable: true)
     }
     let viewport = CGSize(width: 1440, height: 900)
-    let window = NSWindow(contentRect: CGRect(origin: .zero, size: viewport), styleMask: [.titled], backing: .buffered, defer: false)
+    // Directly delivered fixture events own the pointer in this scenario.
+    final class RailFixtureWindow: NSWindow {
+        override var mouseLocationOutsideOfEventStream: NSPoint { NSPoint(x: -100, y: -100) }
+    }
+    let window = RailFixtureWindow(contentRect: CGRect(origin: .zero, size: viewport), styleMask: [.titled], backing: .buffered, defer: false)
     window.isReleasedWhenClosed = false
+    window.ignoresMouseEvents = true
     let scene = BrowseCanvas(frame: CGRect(origin: .zero, size: viewport))
     window.contentView = scene; window.makeKeyAndOrderFront(nil)
     defer { scene.dispose(); window.close() }
@@ -1093,16 +1108,14 @@ func carouselRailSparseNavigation() async throws {
     rail.scrollActivity()
     try await Task.sleep(for: .milliseconds(650))
     rail.mouseMoved(with: event(.mouseMoved, remote))
-    try await Task.sleep(for: .milliseconds(1900))
-    guard rail.indicatorVisible && ink.opacity == 0 && ink.animation(forKey: "rail-fade") != nil else {
-        throw CheckFailure.failed("Rail fade: visible=\(rail.indicatorVisible), opacity=\(ink.opacity), animation=\(String(describing: ink.animation(forKey: "rail-fade")))")
+    try await waitUntil(seconds: 2.25) {
+        rail.indicatorVisible && ink.opacity == 0 && ink.animation(forKey: "rail-fade") != nil
     }
     rail.scrollActivity()
     try check(ink.opacity == 1 && ink.animation(forKey: "rail-fade") == nil)
     try await Task.sleep(for: .milliseconds(650))
     rail.mouseMoved(with: event(.mouseMoved, remote))
-    try await Task.sleep(for: .milliseconds(2100))
-    try check(!rail.indicatorVisible)
+    try await waitUntil(seconds: 2.35) { !rail.indicatorVisible }
     _ = rail.accessibilityPerformIncrement(); scene.validationCarouselTick(); scene.validationCarouselTick()
     try check(scene.validationCarouselOrdinal == 80_000 && plays == 0)
     scene.validationNavigateCarousel(to: 99_999); scene.validationCarouselTick()

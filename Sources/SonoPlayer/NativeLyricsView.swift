@@ -84,7 +84,7 @@ struct NativeLyricsView: NSViewRepresentable {
     private var document = LyricDocument(), revision:UInt64?, status = ""
     private weak var audio:PlaybackController?
     private var rows:[Row] = [], visibleRows:[Int:RowLayers] = [:]
-    private var timeOrder:[Int] = [], orderedStarts:[Double] = [], prefixEnds:[Double] = []
+    private var lyricTiming = LyricTiming(lines: [])
     private func lowerBound(_ count:Int,_ predicate:(Int)->Bool) -> Int {
         var low = 0, high = count
         while low < high { let middle = (low+high)/2; if predicate(middle) { high = middle } else { low = middle+1 } }
@@ -125,9 +125,15 @@ struct NativeLyricsView: NSViewRepresentable {
         setAccessibilityRole(.group); setAccessibilityLabel("歌词")
     }
     required init?(coder:NSCoder) { fatalError("init(coder:) has not been implemented") }
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        updateResumeAppearance()
+    }
+
     func updateResumeAppearance(reduceTransparency: Bool? = nil) {
         let opaque = reduceTransparency ?? NSWorkspace.shared.accessibilityDisplayShouldReduceTransparency
-        resume.attributedTitle = NSAttributedString(string: resume.title, attributes: [.foregroundColor: opaque ? NSColor.labelColor : ink.primary])
+        let foreground = opaque ? NSColor.labelColor.sonoResolved(in: effectiveAppearance) : ink.primary
+        resume.attributedTitle = NSAttributedString(string: resume.title, attributes: [.foregroundColor: foreground])
         resume.layer?.backgroundColor = (opaque ? NSColor.windowBackgroundColor : (SonoGeneratedColors.color(for: ink.light ? "lyrics-colors:NativeLyricsView:o14:返回当前歌词按钮" : "lyrics-colors:NativeLyricsView:resume-dark:返回当前歌词按钮暗底填充") ?? ink.primary.withAlphaComponent(0.14))).sonoCGColor(in: effectiveAppearance)
     }
     private var centering: CGFloat = 0
@@ -165,7 +171,7 @@ struct NativeLyricsView: NSViewRepresentable {
         }
         if changedDocument {
             diagnosticDocumentTrackID = audio.current?.id
-            self.revision = revision; document = doc; gaps = LyricsTimeline.gaps(in:doc)
+            self.revision = revision; document = doc; lyricTiming = LyricTiming(lines: doc.lines); gaps = LyricsTimeline.gaps(in:doc)
             gapNext = nil; gapHeight = 0; gapVelocity = 0
             layoutSize = .zero; wrapWidth = 0; manualUntil = 0; offset = 0; target = 0; velocity = 0; anchor = nil; selected = nil; forceSample = true
             lockedLine = nil; settlingLayout = false
@@ -329,10 +335,6 @@ struct NativeLyricsView: NSViewRepresentable {
             }
             rows.append(Row(lyric:lyric,frame:CGRect(x:0,y:y,width:width,height:height),text:text,auxiliary:aux,inkBounds:inkBounds.isNull ? .zero : inkBounds,right:right)); y += height
         }
-        timeOrder = rows.indices.sorted { rows[$0].lyric.start < rows[$1].lyric.start }
-        orderedStarts = timeOrder.map { rows[$0].lyric.start }
-        var end = -Double.infinity
-        prefixEnds = timeOrder.map { end = max(end,rows[$0].lyric.end); return end }
         contentHeight = y+(isStatic ? 30 : bounds.height/2)
         if let focus, let previousY, rows.indices.contains(focus) {
             offset = clamp(focusY(rows[focus], centering: centering) + gapShift(focus) - bounds.height / 2 - previousY)
@@ -343,9 +345,7 @@ struct NativeLyricsView: NSViewRepresentable {
         layoutViewport(); forceSample = true
     }
     private func activeLines(at time: Double) -> [Int] {
-        let start = lowerBound(prefixEnds.count) { prefixEnds[$0] > time }
-        let end = lowerBound(orderedStarts.count) { orderedStarts[$0] > time }
-        return start < end ? timeOrder[start..<end].filter { time < rows[$0].lyric.end }.sorted() : []
+        lyricTiming.activeLineIndices(at: time)
     }
 
     private func focusY(_ row: Row, centering: CGFloat) -> CGFloat {
