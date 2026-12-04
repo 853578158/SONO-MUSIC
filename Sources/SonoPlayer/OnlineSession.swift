@@ -1772,6 +1772,75 @@ final class OnlineSession: ObservableObject {
             artistAvatars[id] = url; return url
         } catch { return nil } // Portraits are optional; keep the named fallback.
     }
+    private var qualityMembershipRevision: UUID?
+    @Published private var confirmedQualityMembership: Int?
+    var qualityMembership: Int? {
+        qualityMembershipRevision == accountRevision ? confirmedQualityMembership : nil
+    }
+
+    func qualityAccountKey(_ platform: OnlinePlatform) -> String? {
+        guard platform == activePlatform, let account, !cookie.isEmpty else { return nil }
+        return "audioQuality/" + platform.rawValue + "/" + account.id
+    }
+
+    func preferredQuality(_ platform: OnlinePlatform) -> AudioQuality {
+        guard let key = qualityAccountKey(platform),
+              let id = PerformanceEnvironment.defaults.string(forKey: key),
+              let quality = platform.audioQualities.first(where: { $0.id == id }) else { return .automatic }
+        return quality
+    }
+
+    func saveQuality(_ quality: AudioQuality, platform: OnlinePlatform) -> Bool {
+        guard let key = qualityAccountKey(platform),
+              quality.membership <= (qualityMembership ?? 0) else { return false }
+        PerformanceEnvironment.defaults.set(quality.id, forKey: key)
+        objectWillChange.send()
+        return true
+    }
+
+    func refreshQualityMembership(_ platform: OnlinePlatform) async {
+        guard qualityAccountKey(platform) != nil, let account else { return }
+        let revision = accountRevision
+        let auth = cookie
+        let level: Int?
+        do {
+            if platform == .qq {
+                let fields = NeteaseClient.cookies(auth)
+                let response = try await QQLoginClient().request(
+                    module: "VipLogin.VipLoginInter", method: "vip_login_base",
+                    comm: ["ct": 24, "uin": account.id, "authst": fields["qqmusic_key"] ?? "",
+                           "tmeLoginType": Int(fields["tmeLoginType"] ?? "") ?? 1],
+                    parameters: [:], cookie: auth
+                )
+                let identity = response["identity"]
+                if identity["svip"].bool { level = 2 }
+                else if identity["vip"].bool { level = 1 }
+                else { level = identity["vip"].isNull && identity["svip"].isNull ? nil : 0 }
+            } else {
+                let response = try await client.request("/api/music-vip-membership/client/vip/info",
+                                                        ["userId": account.id], cookie: auth, weapi: true)
+                let data = response["data"]
+                let now = Date().timeIntervalSince1970 * 1000
+                if response["code"].int != 200 || data.isNull { level = nil }
+                else if (Double(data["redplus"]["expireTime"].string) ?? 0) > now { level = 2 }
+                else { level = ["musicPackage", "associator", "familyVip"].contains {
+                    (Double(data[$0]["expireTime"].string) ?? 0) > now
+                } ? 1 : 0 }
+            }
+        } catch { level = nil }
+        guard !Task.isCancelled, revision == accountRevision else { return }
+        qualityMembershipRevision = revision
+        confirmedQualityMembership = level
+    }
+
+    private func requestedQualities(_ platform: OnlinePlatform) async -> [AudioQuality]? {
+        let preferred = preferredQuality(platform)
+        guard preferred.id != AudioQuality.automatic.id else { return nil }
+        if preferred.membership > 0 && qualityMembership == nil { await refreshQualityMembership(platform) }
+        return (Array(platform.audioQualities.prefix { $0.id != preferred.id }) + [preferred])
+            .reversed().filter { $0.membership <= (qualityMembership ?? 0) }
+    }
+
     var lyricsPreparationRevision: UUID { accountRevision }
     func resolve(_ info: OnlineTrackInfo) async throws -> URL {
         try await resolveSource(info).url
@@ -1780,10 +1849,14 @@ final class OnlineSession: ObservableObject {
         if info.platform == .qq {
             guard activePlatform == .qq else { throw OnlineError.loginRequired }
             let revision = accountRevision
-            let url = try await QQOnlineCatalog(cookie: cookie).playURL(mid: info.songID, mediaMID: info.mediaMID)
+            let auth = cookie
+            let qualities = await requestedQualities(.qq)
             try Task.checkCancellation()
             guard revision == accountRevision else { throw CancellationError() }
-            return OnlineAudioSource(url: url, expires: Date().addingTimeInterval(300))
+            let source = try await QQOnlineCatalog(cookie: auth).playSource(mid: info.songID, mediaMID: info.mediaMID, qualities: qualities)
+            try Task.checkCancellation()
+            guard revision == accountRevision else { throw CancellationError() }
+            return source
         }
         let revision = accountRevision
         do {
@@ -1796,9 +1869,26 @@ final class OnlineSession: ObservableObject {
                 guard revision == accountRevision else { throw CancellationError() }
             } else if authentication == .offlineCache { throw OnlineError.loginRequired }
             let auth = cookie
-            let url = try await client.audioSource(info.songID, cookie: auth)
-            try Task.checkCancellation(); guard revision == accountRevision else { throw CancellationError() }
-            return url
+            let qualities = await requestedQualities(.netease)
+            var preview: OnlineAudioSource?
+            for quality in qualities ?? [.init(id: "exhigh", title: "极高")] {
+                try Task.checkCancellation()
+                guard revision == accountRevision else { throw CancellationError() }
+                do {
+                    let source = try await client.audioSource(info.songID, cookie: auth, level: quality.id)
+                    try Task.checkCancellation()
+                    guard revision == accountRevision else { throw CancellationError() }
+                    if let qualities, let actual = source.qualityID,
+                       OnlinePlatform.netease.audioQualities.contains(where: { $0.id == actual }),
+                       !qualities.contains(where: { $0.id == actual }) { continue }
+                    if qualities == nil || !source.isPreview { return source }
+                    if preview == nil { preview = source }
+                } catch OnlineError.unavailable where qualities != nil {
+                    continue
+                }
+            }
+            if let preview { return preview }
+            throw OnlineError.unavailable
         } catch {
             if reportingFailure && !Task.isCancelled && revision == accountRevision, case OnlineError.loginRequired = error { handle(error) }
             throw error

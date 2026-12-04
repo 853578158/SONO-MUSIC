@@ -25,6 +25,8 @@ struct OnlineAudioSource {
     let url: URL
     let expires: Date
     var trial: Range<Double>? = nil
+    var qualityID: String? = nil
+    var isPreview = false
 }
 
 enum OnlineError: LocalizedError {
@@ -396,8 +398,8 @@ actor NeteaseClient {
     func audioURL(_ id: String, cookie: String) async throws -> URL {
         try await audioSource(id,cookie:cookie).url
     }
-    func audioSource(_ id:String,cookie:String) async throws -> OnlineAudioSource {
-        let json = try await request("/api/song/enhance/player/url/v1", ["ids": "[\(id)]", "level": "exhigh", "encodeType": "flac"], cookie: cookie, xeapi: true)
+    func audioSource(_ id:String,cookie:String, level: String = "exhigh") async throws -> OnlineAudioSource {
+        let json = try await request("/api/song/enhance/player/url/v1", ["ids": "[\(id)]", "level": level, "encodeType": "flac"], cookie: cookie, xeapi: true)
         guard let song = json["data"].array.first else { throw OnlineError.unavailable }
         guard song["code"].int == 200,
               let url = URL(string: song["url"].string.replacingOccurrences(of: "http://", with: "https://")), url.scheme == "https" else { throw OnlineError.unavailable }
@@ -410,6 +412,6 @@ actor NeteaseClient {
         } else {
             trial = nil
         }
-        return OnlineAudioSource(url: url, expires: Date().addingTimeInterval(TimeInterval(lifetime > 0 ? lifetime : 60)), trial: trial)
+        return OnlineAudioSource(url: url, expires: Date().addingTimeInterval(TimeInterval(lifetime > 0 ? lifetime : 60)), trial: trial, qualityID: song["level"].string, isPreview: !song["freeTrialInfo"].isNull)
     }
 }

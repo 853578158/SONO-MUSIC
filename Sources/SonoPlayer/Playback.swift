@@ -29,6 +29,8 @@ final class AudioHandle {
     }
     var analysisPreparation: Task<Void,Never>?
     let trial: Range<Double>?
+    var qualityID: String?
+    var isPreview = false
     let access: FolderAccess?
     var observations: [NSKeyValueObservation] = []
     var notifications: [NSObjectProtocol] = []
@@ -128,6 +130,8 @@ final class PlaybackController: ObservableObject {
                 guard let self, self.warmRevision == revision else { return }
                 guard !url.isFileURL || FileManager.default.isReadableFile(atPath:url.path) else { self.cancelPrewarm(); return }
                 let handle = AudioHandle(track:track,access:access,sourceURL:url,trial:resolved?.trial)
+                handle.qualityID = resolved?.qualityID
+                handle.isPreview = resolved?.isPreview ?? false
                 self.warmed = handle; self.warmExpires = resolved?.expires
                 self.diagnosticHandles()
                 handle.player.currentItem?.preferredForwardBufferDuration = 3
@@ -152,9 +156,22 @@ final class PlaybackController: ObservableObject {
     var onSeekRequested: (() -> Void)?
     var onUserPause: (() -> Void)?
 
+    private var qualitySwitch = false
+
+    func currentQualityDescription(_ platform: OnlinePlatform) -> String {
+        let title = platform.audioQualities.first { $0.id == active?.qualityID }?.title ?? "音质未知"
+        return active?.isPreview == true ? title + " · 试听" : title
+    }
+
+    func switchQuality(resolve: @escaping @MainActor () async throws -> OnlineAudioSource) {
+        guard let current, active != nil else { return }
+        play(current, resolveSource: resolve, fresh: true, preservingPosition: true)
+    }
+
     private var interruptedPosition: [String: Double] = [:]
-    func play(_ track: LocalTrack, access: FolderAccess? = nil, resolve: (@MainActor () async throws -> URL)? = nil, resolveSource: (@MainActor () async throws -> OnlineAudioSource)? = nil, fresh: Bool = false, completion: ((PlaybackAttemptOutcome) -> Void)? = nil) {
+    func play(_ track: LocalTrack, access: FolderAccess? = nil, resolve: (@MainActor () async throws -> URL)? = nil, resolveSource: (@MainActor () async throws -> OnlineAudioSource)? = nil, fresh: Bool = false, preservingPosition: Bool = false, completion: ((PlaybackAttemptOutcome) -> Void)? = nil) {
         cancelCandidate()
+        qualitySwitch = preservingPosition
         attemptCompletion = completion
         let token = gate.begin()
         diagnosticSwitch = LyricsPerformanceDiagnostics.shared.attempt(track)
@@ -188,7 +205,11 @@ final class PlaybackController: ObservableObject {
                     try Task.checkCancellation()
                     guard let self, self.gate.accepts(token) else { return }
                     self.resolution = nil
-                    self.prepare(track, access: nil, sourceURL: url, trial: source?.trial, token: token)
+                    if self.qualitySwitch, source?.isPreview == true, self.active?.isPreview == false {
+                        self.fail(token, message: "新音质仅可试听")
+                        return
+                    }
+                    self.prepare(track, access: nil, sourceURL: url, source: source, token: token)
                 } catch {
                     guard !Task.isCancelled else { return }
                     let message: String
@@ -210,8 +231,10 @@ final class PlaybackController: ObservableObject {
         }
         prepare(track, access: access, sourceURL: track.url, token: token)
     }
-    private func prepare(_ track: LocalTrack, access: FolderAccess?, sourceURL: URL, trial: Range<Double>? = nil, token: UInt64) {
-        let handle = AudioHandle(track: track, access: access, sourceURL: sourceURL, trial: trial)
+    private func prepare(_ track: LocalTrack, access: FolderAccess?, sourceURL: URL, source: OnlineAudioSource? = nil, token: UInt64) {
+        let handle = AudioHandle(track: track, access: access, sourceURL: sourceURL, trial: source?.trial)
+        handle.qualityID = source?.qualityID
+        handle.isPreview = source?.isPreview ?? false
         observeCandidate(handle,track:track,token:token)
     }
     private func observeCandidate(_ handle: AudioHandle, track: LocalTrack, token: UInt64) {
@@ -224,7 +247,26 @@ final class PlaybackController: ObservableObject {
             Task { @MainActor in
                 guard let self, let handle, self.gate.accepts(token), self.candidate === handle else { return }
                 if status == .readyToPlay {
-                    if handle.trial == nil, let seconds = self.interruptedPosition[track.id], seconds > 0 {
+                    if self.qualitySwitch {
+                        let playing = self.isPlaying
+                        let end = handle.playableDuration(handle.player.currentItem?.duration.seconds ?? track.duration)
+                        guard !end.isFinite || self.elapsed < end else {
+                            self.fail(token, message: "新音源无法从当前进度继续")
+                            return
+                        }
+                        let target = CMTime(seconds: self.elapsed, preferredTimescale: 600)
+                        handle.player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak handle] finished in
+                            Task { @MainActor in
+                                guard let self, let handle, self.gate.accepts(token), self.candidate === handle else { return }
+                                guard finished else {
+                                    self.fail(token, message: "新音源无法从当前进度继续")
+                                    return
+                                }
+                                if playing { handle.player.play() }
+                                else { self.commit(handle, token: token, playing: false) }
+                            }
+                        }
+                    } else if handle.trial == nil, let seconds = self.interruptedPosition[track.id], seconds > 0 {
                         handle.player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600)) { [weak self, weak handle] _ in
                             Task { @MainActor in
                                 guard let self, let handle, self.gate.accepts(token), self.candidate === handle else { return }
@@ -253,8 +295,10 @@ final class PlaybackController: ObservableObject {
             self?.fail(token, message: track.online == nil ? "音频未能在 15 秒内起播，请检查文件或重新授权目录" : "在线音频暂时无法播放")
         }
     }
-    private func commit(_ handle: AudioHandle, token: UInt64) {
+    private func commit(_ handle: AudioHandle, token: UInt64, playing: Bool = true) {
         guard candidate === handle, gate.commit(token) else { return }
+        let replacingQuality = qualitySwitch
+        qualitySwitch = false
         handle.timeout?.cancel(); handle.timeout = nil
         handle.observations.removeAll()
         detachActive()
@@ -268,13 +312,14 @@ final class PlaybackController: ObservableObject {
         let value = handle.player.currentItem?.duration.seconds ?? 0
         duration = handle.playableDuration(value.isFinite && value > 0 ? value : handle.track.duration)
         handle.player.volume = Float(volume)
-        isPlaying = true
+        isPlaying = playing
         isLoading = false; pendingID = nil
         LyricsPerformanceDiagnostics.shared.milestone("audioCommitted", token: diagnosticSwitch, fields: ["playbackGeneration": String(token), "boundary": "AVPlayer playing observed; configured volume restored; not acoustic output"])
         diagnosticSwitch = nil
         attachActive(handle)
         let completion = attemptCompletion; attemptCompletion = nil
-        onCommit?(handle.track); completion?(.committed)
+        if !replacingQuality { onCommit?(handle.track) }
+        completion?(.committed)
     }
     private func diagnosticHandles() {
         guard BrowseDiagnostics.shared.enabled else { return }
@@ -342,6 +387,7 @@ final class PlaybackController: ObservableObject {
         if pending { LyricsPerformanceDiagnostics.shared.outcome("candidateCancelled", token: diagnosticSwitch) }
         diagnosticSwitch = nil
         gate.cancel()
+        qualitySwitch = false
         resolution?.cancel(); resolution = nil
         candidate?.stop(); candidate = nil
         diagnosticHandles()
@@ -351,11 +397,12 @@ final class PlaybackController: ObservableObject {
     private func fail(_ token: UInt64, message: String) {
         guard gate.accepts(token) else { return }
         LyricsPerformanceDiagnostics.shared.outcome("candidateFailed", token: diagnosticSwitch)
+        let replacingQuality = qualitySwitch
         let id = pendingID
         let completion = attemptCompletion; attemptCompletion = nil
         cancelCandidate()
-        if let id { failures[id] = message }
-        notice = message; completion?(.failed(message))
+        if !replacingQuality, let id { failures[id] = message }
+        notice = replacingQuality ? "音质切换失败：\(message)" : message; completion?(.failed(message))
     }
     func recordFailure(_ id: String, message: String) { failures[id] = message }
     func clearFailures(_ ids: Set<String>) {
