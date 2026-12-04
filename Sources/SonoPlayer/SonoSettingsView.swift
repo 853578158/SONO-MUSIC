@@ -4,6 +4,7 @@ import SwiftUI
 private enum SettingsSection: String, CaseIterable, Identifiable {
     case wall = "照片墙"
     case appearance = "外观", desktop = "桌面窗口", lyrics = "歌词", history = "播放历史"
+    case audioQuality = "音质"
     case about = "关于"
     var id: Self { self }
     var icon: String {
@@ -12,6 +13,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: "circle.lefthalf.filled"
         case .desktop: "macwindow"
         case .lyrics: "text.alignleft"
+        case .audioQuality: "waveform"
         case .history: "clock.arrow.circlepath"
         case .about: "info.circle"
         }
@@ -22,6 +24,7 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
         case .appearance: "外观 浅色 深色 跟随系统 主题色 粉 蓝 黑白 Liquid Glass 玻璃透明度 清透 标准 浓厚"
         case .desktop: "桌面 窗口 尺寸 大小 菜单栏 播放控制 最小化 退出"
         case .lyrics: "歌词 自动 逐字 来源 QQ 网易"
+        case .audioQuality: "音质 播放 无损 会员 QQ 网易云"
         case .history: "播放历史 记录 保存 条数 上限 存储 路径"
         case .about: "关于 检查更新 软件版本 构建号 SONO MUSIC Version"
         }
@@ -104,7 +107,7 @@ struct SonoSettingsView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
                     navigationGroup("界面", sections: [.appearance, .wall, .desktop])
-                    navigationGroup("音乐", sections: [.lyrics, .history])
+                    navigationGroup("音乐", sections: [.lyrics, .audioQuality, .history])
                     navigationGroup("应用", sections: [.about])
                 }
             }
@@ -223,6 +226,11 @@ struct SonoSettingsView: View {
                         }
                     }.menuStyle(.borderlessButton).modifier(SettingsMenuFill()).fixedSize()
                 }
+            }
+        case .audioQuality:
+            card("选择音质") {
+                AudioQualityControl(session: session, online: session.online, platform: .netease)
+                AudioQualityControl(session: session, online: session.online, platform: .qq)
             }
         case .history:
             card("播放历史") {

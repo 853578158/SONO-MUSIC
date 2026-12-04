@@ -469,6 +469,15 @@ struct LyricsPage<Controls: View>: View {
                                         Image(systemName:"chevron.right").foregroundStyle(.secondary)
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain)
+                                if let platform = session.audio.current?.online?.platform {
+                                    AudioQualityControl(session: session, online: session.online, platform: platform, compact: true)
+                                } else {
+                                    HStack {
+                                        Text("选择音质")
+                                        Spacer()
+                                        Text("本地文件").foregroundStyle(.secondary)
+                                    }.disabled(true)
+                                }
                                 Divider()
                                 #if !SONO_RELEASE_CANDIDATE
                                 if !lyricsOnly {
