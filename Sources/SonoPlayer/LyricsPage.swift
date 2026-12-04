@@ -469,6 +469,15 @@ struct LyricsPage<Controls: View>: View {
                                         Image(systemName:"chevron.right").foregroundStyle(.secondary)
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain)
+                                if let platform = session.audio.current?.online?.platform {
+                                    AudioQualityControl(session: session, online: session.online, platform: platform, compact: true)
+                                } else {
+                                    HStack {
+                                        Text("选择音质")
+                                        Spacer()
+                                        Text("本地文件").foregroundStyle(.secondary)
+                                    }.disabled(true)
+                                }
                                 Divider()
                                 #if !SONO_RELEASE_CANDIDATE
                                 if !lyricsOnly {
@@ -556,7 +565,8 @@ struct LyricsPage<Controls: View>: View {
                 bottomMetadataVisible = LyricsPageLayout.showsBottomMetadata(height: height, previouslyVisible: bottomMetadataVisible)
             }
             .onChange(of: narrow, initial: true) { _, value in wasStacked = value }
-            .onChange(of: track?.coverURL, initial: true) { _, url in artwork.load(url) }
+            .onChange(of: track, initial: true) { _, value in artwork.loadTrack(value) }
+            .onReceive(NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed)) { _ in artwork.loadTrack(track) }
         }
         .onAppear { lyrics.load(track,online:session.online) }
         .onChange(of:track?.id) { _,_ in lyrics.load(track,online:session.online) }

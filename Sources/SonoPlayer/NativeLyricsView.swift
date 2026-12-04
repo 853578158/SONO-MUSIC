@@ -153,7 +153,7 @@ struct NativeLyricsView: NSViewRepresentable {
         self.audio = audio
         let changedDocument = self.revision != revision
         if !changedDocument && layoutMoving && !self.layoutMoving {
-            lockedLine = activeLines(at: audio.preciseTime()).first { !rows[$0].lyric.background }
+            lockedLine = activeLeadLine(at: audio.preciseTime())
             target = offset
             velocity = 0
             gapVelocity = 0
@@ -278,10 +278,10 @@ struct NativeLyricsView: NSViewRepresentable {
         let measurement = BrowseDiagnostics.shared.start()
         defer { BrowseDiagnostics.shared.end("lyrics.fullTypeset", measurement) }
         let focus = settlingLayout ? lockedLine ?? anchor : inLiveResize
-            ? anchor ?? activeLines(at: audio?.preciseTime() ?? 0).first { !rows[$0].lyric.background }
+            ? anchor ?? activeLeadLine(at: audio?.preciseTime() ?? 0)
             : nil
         let previousY = focus.flatMap { id in
-            rows.indices.contains(id) ? focusY(rows[id], centering: centering) + rowShift(id) - layoutSize.height / 2 : nil
+            layoutSize.height > 0 && rows.indices.contains(id) ? focusY(rows[id], centering: centering) + rowShift(id) - layoutSize.height / 2 : nil
         }
         let previousRows = wrapWidth > 0 && layoutScale == scale ? rows : []
         wrapWidth = width
@@ -348,13 +348,17 @@ struct NativeLyricsView: NSViewRepresentable {
         lyricTiming.activeLineIndices(at: time)
     }
 
+    private func activeLeadLine(at time: Double) -> Int? {
+        activeLines(at: time).first { !document.lines[$0].background }
+    }
+
     private func focusY(_ row: Row, centering: CGFloat) -> CGFloat {
         let inkCenter = row.inkBounds.isEmpty ? row.frame.midY : row.frame.minY + row.inkBounds.midY
         return LyricsPageLayout.blend(row.frame.midY, inkCenter, centering)
     }
 
     private func sample(dt:Double,animateScroll:Bool = false) {
-        guard canRenderLyrics, let audio else { return }
+        guard canRenderLyrics, layoutSize.width > 0, let audio else { return }
         let now = CACurrentMediaTime(), time = audio.preciseTime(), isStatic = document.lines.isEmpty
         let discontinuity = forceSample || sampledPosition != audio.positionRevision
         // A lyric click resets vocal timing immediately, but keeps each row's
@@ -363,7 +367,7 @@ struct NativeLyricsView: NSViewRepresentable {
         let snapScroll = !layoutMoving && !settlingLayout && (inLiveResize || forceSample || (discontinuity && !animateScroll))
         sampledPosition = audio.positionRevision; forceSample = false
         if !layoutMoving && manualUntil != 0 && manualUntil <= now { manualUntil = 0; anchor = nil }
-        let gap = gaps.first { $0.start <= time && time < $0.end && $0.end-$0.start >= 5.8 }
+        let gap = gaps.first { $0.start <= time && time < $0.end && $0.end-$0.start >= LyricTiming.interludeDuration }
         let next = gap.flatMap { gap in
             if gap.start == 0 { return rows.indices.first }
             return rows.firstIndex { $0.lyric.start >= gap.end }

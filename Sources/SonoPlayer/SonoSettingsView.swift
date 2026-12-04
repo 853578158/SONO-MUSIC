@@ -2,26 +2,31 @@ import AppKit
 import SwiftUI
 
 private enum SettingsSection: String, CaseIterable, Identifiable {
-    case wall = "照片墙"
+    case wall = "照片墙", albumCover = "专辑封面"
     case appearance = "外观", desktop = "桌面窗口", lyrics = "歌词", history = "播放历史"
+    case audioQuality = "音质"
     case about = "关于"
     var id: Self { self }
     var icon: String {
         switch self {
+        case .albumCover: "photo"
         case .wall: "photo.on.rectangle"
         case .appearance: "circle.lefthalf.filled"
         case .desktop: "macwindow"
         case .lyrics: "text.alignleft"
+        case .audioQuality: "waveform"
         case .history: "clock.arrow.circlepath"
         case .about: "info.circle"
         }
     }
     var keywords: String {
         switch self {
+        case .albumCover: "专辑 封面 画质 高清 同源 档案库"
         case .wall: "照片墙 开灯 封面 歌曲信息 歌名 歌手"
         case .appearance: "外观 浅色 深色 跟随系统 主题色 粉 蓝 黑白 Liquid Glass 玻璃透明度 清透 标准 浓厚"
         case .desktop: "桌面 窗口 尺寸 大小 菜单栏 播放控制 最小化 退出"
         case .lyrics: "歌词 自动 逐字 来源 QQ 网易"
+        case .audioQuality: "音质 播放 无损 会员 QQ 网易云"
         case .history: "播放历史 记录 保存 条数 上限 存储 路径"
         case .about: "关于 检查更新 软件版本 构建号 SONO MUSIC Version"
         }
@@ -29,6 +34,8 @@ private enum SettingsSection: String, CaseIterable, Identifiable {
 }
 
 struct SonoSettingsView: View {
+    @AppStorage(AlbumCoverPreferences.qualityKey, store: PerformanceEnvironment.defaults) private var highAlbumCover = false
+    @AppStorage(AlbumCoverPreferences.sourceKey, store: PerformanceEnvironment.defaults) private var archiveAlbumCover = false
     @AppStorage("wallLightLightsOn", store: PerformanceEnvironment.defaults) private var wallLightLightsOn = true
     @AppStorage("wallLightAlwaysShowInfo", store: PerformanceEnvironment.defaults) private var wallLightAlwaysShowInfo = false
     @AppStorage("wallDarkLightsOn", store: PerformanceEnvironment.defaults) private var wallDarkLightsOn = false
@@ -101,17 +108,18 @@ struct SonoSettingsView: View {
                         .buttonStyle(SonoPanelCloseStyle()).accessibilityLabel("清除设置搜索")
                 }
             }.padding(SonoDesktopTokens.Spacing.s12).background(Color(nsColor: SonoGeneratedColors.settingsSurface), in: RoundedRectangle(cornerRadius: SonoDesktopTokens.Radius.medium))
+            .padding(.horizontal, SonoDesktopTokens.Spacing.s16)
             ScrollView {
                 VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
-                    navigationGroup("界面", sections: [.appearance, .wall, .desktop])
-                    navigationGroup("音乐", sections: [.lyrics, .history])
+                    navigationGroup("界面", sections: [.appearance, .wall, .albumCover, .desktop])
+                    navigationGroup("音乐", sections: [.lyrics, .audioQuality, .history])
                     navigationGroup("应用", sections: [.about])
                 }
+                .padding(.horizontal, SonoDesktopTokens.Spacing.s16)
+                .background(PanelScrollConfiguration())
             }
-            Spacer(minLength: 0)
-            Text("SONO MUSIC 设置").font(SonoTypography.font(size: SonoDesktopTokens.FontSize.caption)).foregroundStyle(Color(nsColor: SonoGeneratedColors.settingsDescription))
         }
-        .padding(SonoDesktopTokens.Spacing.s16).frame(maxHeight: .infinity, alignment: .top)
+        .padding(.vertical, SonoDesktopTokens.Spacing.s16).frame(maxHeight: .infinity, alignment: .top)
         .background(Color(nsColor: SonoGeneratedColors.settingsSidebar))
     }
 
@@ -168,6 +176,22 @@ struct SonoSettingsView: View {
             }
             .frame(maxWidth: .infinity)
             SonoUpdateActions(updater: updater, openHistory: { releaseHistoryOpen = true })
+        case .albumCover:
+            card("专辑封面") {
+                Picker("封面质量", selection: $highAlbumCover) {
+                    Text("默认").tag(false)
+                    Text("高清").tag(true)
+                }
+                description("高清封面会增加网络流量、图片解码和内存占用。仅在查看大图时加载。")
+                Divider()
+                Picker("封面来源", selection: $archiveAlbumCover) {
+                    Text("同源").tag(false)
+                    Text("封面档案库").tag(true)
+                }
+                description("封面档案库按专辑和艺人查询。缺图时也会在 Apple 音乐目录中按歌曲、歌手和版本补图。")
+            }
+            .onChange(of: highAlbumCover) { NotificationCenter.default.post(name: AlbumCoverPreferences.changed, object: nil) }
+            .onChange(of: archiveAlbumCover) { NotificationCenter.default.post(name: AlbumCoverPreferences.changed, object: nil) }
         case .wall:
             wallSettingsCard("浅色模式", lights: $wallLightLightsOn, info: $wallLightAlwaysShowInfo)
             wallSettingsCard("深色模式", lights: $wallDarkLightsOn, info: $wallDarkAlwaysShowInfo)
@@ -223,6 +247,11 @@ struct SonoSettingsView: View {
                         }
                     }.menuStyle(.borderlessButton).modifier(SettingsMenuFill()).fixedSize()
                 }
+            }
+        case .audioQuality:
+            card("选择音质") {
+                AudioQualityControl(session: session, online: session.online, platform: .netease)
+                AudioQualityControl(session: session, online: session.online, platform: .qq)
             }
         case .history:
             card("播放历史") {

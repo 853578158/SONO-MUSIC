@@ -197,8 +197,7 @@ actor CommunityLyrics {
 
     func menuBarLine(trackID currentTrackID: String?, at time: Double) -> LyricLine? {
         guard let currentTrackID, currentTrackID == trackID else { return nil }
-        let active = timing.activeLineIndices(at: time)
-        return (active.first { !document.lines[$0].background } ?? active.first).map { document.lines[$0] }
+        return timing.menuBarLineIndex(at: time, lines: document.lines).map { document.lines[$0] }
     }
     private(set) var documentRevision: UInt64 = 0; @Published var status = ""; @Published var source = ""; @Published var error: String?
     let community = CommunityLyrics.shared

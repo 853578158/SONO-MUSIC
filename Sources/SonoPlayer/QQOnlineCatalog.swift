@@ -235,41 +235,52 @@ struct QQOnlineCatalog: Sendable {
     }
 
     func playURL(mid: String, mediaMID: String?) async throws -> URL {
+        try await playSource(mid: mid, mediaMID: mediaMID).url
+    }
+
+    func playSource(mid: String, mediaMID: String?, qualities: [AudioQuality]? = nil) async throws -> OnlineAudioSource {
         let fields = NeteaseClient.cookies(cookie)
         guard let id = fields["qqmusic_uin"], let key = fields["qqmusic_key"],
               let loginType = fields["tmeLoginType"].flatMap(Int.init) else {
             throw OnlineError.loginRequired
         }
         let assetID = mediaMID ?? mid
-        let filenames = ["M500" + assetID + ".mp3", "C400" + assetID + ".m4a"]
+        let candidates = qualities ?? Array(OnlinePlatform.qq.audioQualities.prefix(2).reversed())
+        let filenames = candidates.map { $0.id + assetID + "." + $0.extensionName }
+        let songIDs = Array(repeating: mid, count: filenames.count)
+        let songTypes = Array(repeating: 0, count: filenames.count)
         let result = try await QQLoginClient().request(
             module: "vkey.GetVkeyServer", method: "CgiGetVkey",
             comm: ["ct": 24, "cv": 0, "format": "json", "uin": id, "authst": key, "tmeLoginType": loginType],
             parameters: [
                 "filename": filenames,
                 "guid": String(UInt64.random(in: 1_000_000_000...9_999_999_999)),
-                "songmid": [mid, mid], "songtype": [0, 0], "uin": id, "loginflag": 1, "platform": "20", "xcdn": 1
+                "songmid": songIDs, "songtype": songTypes, "uin": id, "loginflag": 1, "platform": "20", "xcdn": 1
             ], cookie: cookie
         )
-        if let url = streamURL(result, mid: mid, filenames: filenames) { return url }
+        let primary = streamSource(result, mid: mid, filenames: filenames, strict: qualities != nil)
+        if let primary, qualities == nil || !primary.isPreview { return primary }
 
         // QQ's authenticated URL endpoint also serves account-authorized previews.
-        let alternateNames = ["M500" + mid + assetID + ".mp3", "C400" + mid + assetID + ".m4a"]
+        let alternateNames = candidates.map { $0.id + mid + assetID + "." + $0.extensionName }
         let alternate = try await QQLoginClient().request(
             module: "music.vkey.GetVkey", method: "UrlGetVkey",
             comm: ["ct": 24, "cv": 0, "format": "json", "uin": id, "authst": key, "tmeLoginType": loginType],
             parameters: ["filename": alternateNames, "guid": UUID().uuidString.replacingOccurrences(of: "-", with: ""),
-                         "songmid": [mid, mid], "songtype": [0, 0], "uin": id, "ctx": 0],
+                         "songmid": songIDs, "songtype": songTypes, "uin": id, "ctx": 0],
             cookie: cookie
         )
-        if let url = streamURL(alternate, mid: mid, filenames: alternateNames) { return url }
+        if let alternate = streamSource(alternate, mid: mid, filenames: alternateNames, strict: qualities != nil) {
+            return alternate
+        }
+        if let primary { return primary }
 
         let codes = (result["midurlinfo"].array + alternate["midurlinfo"].array).map { $0["result"].string }
         NSLog("QQ playback returned no usable stream. Result codes: %@", codes.joined(separator: ","))
         throw OnlineError.unavailable
     }
 
-    private func streamURL(_ result: OnlineJSON, mid: String, filenames: [String]) -> URL? {
+    private func streamSource(_ result: OnlineJSON, mid: String, filenames: [String], strict: Bool) -> OnlineAudioSource? {
         let entries = result["midurlinfo"].array
         let base = result["sip"].array.compactMap { candidate -> URL? in
             guard var components = URLComponents(string: candidate.string),
@@ -279,13 +290,19 @@ struct QQOnlineCatalog: Sendable {
             return components.url
         }.first ?? URL(string: "https://sjy6.stream.qqmusic.qq.com/")!
         let ordered = filenames.flatMap { filename in entries.filter { $0["filename"].string == filename } }
-        for entry in ordered + entries.filter({ $0["songmid"].string == mid }) {
+        let matches = strict ? ordered : ordered + entries.filter { $0["songmid"].string == mid }
+        var preview: OnlineAudioSource?
+        for entry in matches {
             let path = entry["purl"].string
             guard !path.isEmpty, let url = URL(string: path, relativeTo: base)?.absoluteURL,
                   url.scheme == "https", url.host == base.host else { continue }
-            return url
+            let source = OnlineAudioSource(url: url, expires: Date().addingTimeInterval(300),
+                                           qualityID: String(url.lastPathComponent.prefix(4)),
+                                           isPreview: entry["pneed"].bool && entry["pneedbuy"].bool)
+            if !strict || !source.isPreview { return source }
+            if preview == nil { preview = source }
         }
-        return nil
+        return preview
     }
 
     private func decodeTracks(_ value: OnlineJSON) throws -> [LocalTrack] {

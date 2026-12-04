@@ -161,7 +161,12 @@ final class ArtworkLoadOperation: Operation, @unchecked Sendable {
     private func remoteRequest(pixels: Int) -> URLRequest? {
         guard url.scheme == "https", var components = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return nil }
         if let host = components.host, host == "music.126.net" || host.hasSuffix(".music.126.net") {
-            components.queryItems = (components.queryItems ?? []).filter { $0.name != "param" } + [URLQueryItem(name: "param", value: "\(min(1200, pixels))y\(min(1200, pixels))")]
+            let items = components.queryItems ?? []
+            let original = items.contains { $0.name == "sonoOriginal" }
+            let remaining = items.filter { $0.name != "param" && $0.name != "sonoOriginal" }
+            components.queryItems = original
+                ? (remaining.isEmpty ? nil : remaining)
+                : remaining + [URLQueryItem(name: "param", value: "\(min(1200, pixels))y\(min(1200, pixels))")]
         }
         guard let requestURL = components.url else { return nil }
         // Cover URLs identify the artwork; revisiting a region must not revalidate
@@ -241,8 +246,22 @@ final class ArtworkLoadOperation: Operation, @unchecked Sendable {
         }
         if let diagnosticID { BrowseDiagnostics.shared.mark("artwork." + stage, fields: fields.merging(["request": diagnosticID, "resource": BrowseDiagnostics.shared.resourceID(ArtworkResource.identity(url)), "requestedPixels": String(requestedPixels), "stagePixels": String(decodedStagePixels)]) { _, new in new }) }
     }
+    private static let archiveBackoffLock = NSLock()
+    nonisolated(unsafe) private static var archiveResumeTime: TimeInterval = 0
+    private var retriedArchive = false
+
     func startNetwork() {
         guard !isCancelled, let request = lock.withLock({ preparedRequest }) else { finish(nil); return }
+        let archive = request.url?.host == "coverartarchive.org"
+        if archive {
+            let delay = Self.archiveBackoffLock.withLock { Self.archiveResumeTime - ProcessInfo.processInfo.systemUptime }
+            if delay > 0 {
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + delay) { [weak self] in
+                    self?.startNetwork()
+                }
+                return
+            }
+        }
         let cacheRequest = request
         let networkStart = BrowseDiagnostics.shared.start()
         trace("transferStarted", fields: ["tier": diagnosticTier])
@@ -255,6 +274,14 @@ final class ArtworkLoadOperation: Operation, @unchecked Sendable {
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 let code = (error as? URLError)?.code
                 lock.withLock { transientFailure = (500..<600).contains(status) || code.map { [.timedOut, .networkConnectionLost, .notConnectedToInternet, .cannotConnectToHost, .cannotFindHost, .dnsLookupFailed].contains($0) } == true }
+                if archive && !isCancelled && (code == .timedOut || status == 503 || status == 429) {
+                    Self.archiveBackoffLock.withLock { Self.archiveResumeTime = ProcessInfo.processInfo.systemUptime + 8 }
+                    if !retriedArchive {
+                        retriedArchive = true
+                        startNetwork()
+                        return
+                    }
+                }
                 if let error = error as? URLError { BrowseDiagnostics.shared.count("artwork.networkError.\(error.code.rawValue)") }
                 completeStage(nil); return
             }

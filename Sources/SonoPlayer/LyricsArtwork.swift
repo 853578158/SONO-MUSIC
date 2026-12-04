@@ -591,6 +591,28 @@ struct LyricsArtworkPrepared: @unchecked Sendable { let analysis:LyricsArtworkAn
     private var currentURL: URL?
     private var loaded = false
 
+    private var alternate: AlbumCoverRequest<LyricsArtworkPrepared>?
+    private var trackID: String?
+    private var showingAlternate = false
+
+    func loadTrack(_ track: LocalTrack?) {
+        if trackID != track?.id { prepared = nil }
+        trackID = track?.id
+        alternate?.cancel()
+        alternate = nil
+        showingAlternate = false
+        loaded = false
+        load(track?.coverURL)
+        let preferences = AlbumCoverPreferences.current
+        guard let track, track.online != nil, preferences.high || preferences.archive else { return }
+        alternate = AlbumCoverRequest(item: .song(track), pixels: 1200, preferences: preferences, load: { url, receive in
+            LyricsArtworkPreparation.shared.request(url, completion: receive)
+        }, cancel: { LyricsArtworkPreparation.shared.cancel($0) }, receive: { [weak self] value in
+            self?.showingAlternate = true
+            self?.prepared = value
+        })
+    }
+
     func load(_ url: URL?) {
         let preparation = LyricsArtworkPreparation.shared
         if !loaded || currentURL != url {
@@ -600,13 +622,14 @@ struct LyricsArtworkPrepared: @unchecked Sendable { let analysis:LyricsArtworkAn
             preparation.cancel(request)
             let generation = generation
             request = preparation.request(url) { [weak self] value in
-                guard let self, self.generation == generation else { return }
+                guard let self, self.generation == generation, !self.showingAlternate else { return }
                 self.prepared = value
             }
         }
     }
 
     func stop() {
+        alternate?.cancel(); alternate = nil
         generation = UUID()
         LyricsArtworkPreparation.shared.cancel(request)
         request = nil

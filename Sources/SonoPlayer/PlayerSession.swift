@@ -113,14 +113,35 @@ final class PlayerSession: ObservableObject {
     private var recoveryRevision: UInt64 = 0
     private let onlineAudioSource: @MainActor (OnlineTrackInfo) async throws -> OnlineAudioSource
     private let prewarmOnlineAudioSource: @MainActor (OnlineTrackInfo) async throws -> OnlineAudioSource
+    var menuBarFavoriteAction: ((LocalTrack) -> SongAction?)?
     var onDismissFloating: (() -> Void)?
     var onQueueEscape: (() -> Bool)?
     var onBrowseFollow: ((LocalTrack, Bool) -> Bool)?
     private var sourceOrder: [QueueEntry] = []
-    var upcoming: [QueueEntry] {
-        if let recovery { return Array(recovery.entries.dropFirst(max(0, recovery.queueIndex))) }
-        guard let index = queue.firstIndex(where: { $0.id == activeEntry }) else { return queue }
-        return Array(queue[index...])
+    var upcoming: ArraySlice<QueueEntry> {
+        if let recovery { return recovery.entries.dropFirst(max(0, recovery.queueIndex)) }
+        guard let index = queue.firstIndex(where: { $0.id == activeEntry }) else { return queue[...] }
+        return queue[index...]
+    }
+    func nextQueueSongIDs(limit: Int) -> [String] {
+        guard case .playlist = queueSourceKind, let kind = queueSourceKind, !canUndoClear,
+              pendingQueue == nil, recovery == nil, let current = audio.current?.id ?? queue.first(where: { $0.id == activeEntry })?.track.id else { return [] }
+        let order = (mode == .shuffle ? referencePlayOrder : referenceOrder)
+            ?? online.queuePlaylist(kind)?.ids.map { online.activePlatform.rawValue + "/" + $0 } ?? []
+        guard let index = order.firstIndex(of: current) else { return [] }
+        let known = Set(sourceOrder.map { $0.track.id })
+        return Array(order.dropFirst(index + 1).lazy.filter { !known.contains($0) }.prefix(limit))
+    }
+
+    func loadQueueSongs(_ ids: [String]) async throws {
+        guard !ids.isEmpty, let kind = queueSourceKind, let active = activeEntry else { return }
+        let tracks = try await online.queueSongs(ids, playlist: kind)
+        try Task.checkCancellation()
+        guard activeEntry == active, queueSourceKind == kind, ids == nextQueueSongIDs(limit: ids.count) else { return }
+        let additions = tracks.map { QueueEntry(track: $0) }
+        sourceOrder += additions
+        queue += additions
+        persist()
     }
     var historyPath: String { sessionStore.url.path }
     var activeFolderIDs: Set<UUID> { enabledFolders ?? Set(folders.map(\.id)) }
@@ -172,6 +193,7 @@ final class PlayerSession: ObservableObject {
     private var persistenceAllowed = true
     private var historyCursor = -1
     private var clearedQueue: [QueueEntry]?
+    private let fmRecent = FMRecentPlayback()
     private let sessionStore: SessionStore
     private let store: FolderStore
     private var accesses: [UUID: FolderAccess] = [:]
@@ -278,6 +300,9 @@ final class PlayerSession: ObservableObject {
             fmStarting = false; fmStartTask = nil
             queue.removeAll { fmExcluded.contains($0.track.id) && $0.id != activeEntry }
             sourceOrder.removeAll { fmExcluded.contains($0.track.id) && $0.id != activeEntry }
+            if let key = online.fmAccountKey {
+                fmRecent.record(track.id, account: key, url: fmRecentURL, persistent: persistHistory)
+            }
             trimFMHistory()
         } else { cancelFMRequests(); fmExcluded = [] }
         pendingQueue = nil
@@ -318,6 +343,10 @@ final class PlayerSession: ObservableObject {
                 listeningRecords = (state.listeningRecords ?? []).sorted { $0.playedAt > $1.playedAt }
                     .filter { seenTracks.insert($0.track.id).inserted }
                 persistHistory = state.persistHistory ?? true
+                if persistHistory {
+                    do { try fmRecent.load(fmRecentURL) }
+                    catch { NSLog("Unable to load FM history: %@", error.localizedDescription) }
+                }
                 historyLimit = [100, 500, 1000].contains(state.historyLimit ?? 500) ? (state.historyLimit ?? 500) : 500
                 enabledFolders = state.enabledFolders.map(Set.init)
             } catch { persistenceAllowed = false; rescan(); notice = "读取队列记录失败，原文件已保留：\(error.localizedDescription)"; return }
@@ -377,6 +406,7 @@ final class PlayerSession: ObservableObject {
     }
     func configureHistory(persist enabled: Bool, limit: Int) {
         guard [100, 500, 1000].contains(limit) else { return }
+        if persistHistory != enabled { fmRecent.setPersistence(enabled, url: fmRecentURL) }
         persistHistory = enabled; historyLimit = limit
         listeningRecords = Array(listeningRecords.prefix(limit)); persist()
     }
@@ -976,14 +1006,14 @@ final class PlayerSession: ObservableObject {
             guard let self else { return }
             defer { if token == fmIntent && pendingFMSelection == nil { fmStarting = false } }
             do {
-                let songs = try await fm.load(requested) { [online] in try await online.requestPersonalFM($0) }
+                let songs = try await fetchFM(requested, excluding: [], budget: retryNextBatch ? 2 : 1)
                 try Task.checkCancellation(); guard token == fmIntent else { return }
-                guard !songs.isEmpty else { notice = "该私人FM模式没有返回歌曲"; return }
+                guard !songs.tracks.isEmpty else { notice = "该私人FM模式没有返回歌曲"; return }
                 pendingFMSelection = requested
                 referenceStep?.cancel()
-                let entries = songs.map { QueueEntry(track: $0) }
+                let entries = songs.tracks.map { QueueEntry(track: $0) }
                 startRecovery(entries: entries, index: 0, source: entries, title: "私人FM", kind: .personalFM, forceFollow: false,
-                              retryNextFMBatch: online.activePlatform == .qq && retryNextBatch)
+                              retryNextFMBatch: online.activePlatform == .qq && retryNextBatch && songs.requests == 1)
             } catch { if !Task.isCancelled && token == fmIntent { notice = "无法开启私人FM：" + error.localizedDescription } }
         }
     }
@@ -1005,11 +1035,11 @@ final class PlayerSession: ObservableObject {
             guard let self else { return }
             defer { if token == fmIntent { fmRefillTask = nil } }
             do {
-                let songs = try await fm.load(selection) { [online] in try await online.requestPersonalFM($0) }
+                let batch = try await fetchFM(selection, excluding: Set(queue.dropFirst(index).map { $0.track.id }).union(fmExcluded), budget: 2)
                 try Task.checkCancellation(); guard token == fmIntent, isPersonalFM else { return }
                 let current = queue.firstIndex { $0.id == activeEntry } ?? 0
                 var known = Set(queue.dropFirst(current).map { $0.track.id }).union(fmExcluded)
-                let additions = songs.filter { known.insert($0.id).inserted }.map { QueueEntry(track: $0) }
+                let additions = batch.tracks.filter { known.insert($0.id).inserted }.map { QueueEntry(track: $0) }
                 guard !additions.isEmpty else { fmRefillBlocked = true; fmRefillNotice = "暂无新的FM歌曲，可播放下一首以获取更多歌曲"; notice = fmRefillNotice; return }
                 queue += additions; sourceOrder += additions
                 if var pending = pendingQueue, pending.sourceKind == .personalFM {
@@ -1026,6 +1056,37 @@ final class PlayerSession: ObservableObject {
             } catch { if !Task.isCancelled && token == fmIntent { fmRefillBlocked = true; fmRefillNotice = "FM补歌失败，可播放下一首以获取更多歌曲：" + error.localizedDescription; notice = fmRefillNotice } }
         }
     }
+    private var fmRecentURL: URL {
+        sessionStore.url.deletingLastPathComponent().appendingPathComponent("fm-recent-v1.json")
+    }
+
+    private func fetchFM(_ selection: PersonalFMSelection, excluding: Set<String>, budget: Int) async throws -> (tracks: [LocalTrack], requests: Int) {
+        guard let account = online.fmAccountKey else { throw OnlineError.loginRequired }
+        var seen = excluding
+        var fallback: LocalTrack?
+        for request in 1...budget {
+            do {
+                let songs = try await fm.load(selection) { [online] in try await online.requestPersonalFM($0) }
+                try Task.checkCancellation()
+                let recent = fmRecent.recent(account: account)
+                let eligible = songs.filter { seen.insert($0.id).inserted }
+                let fresh = eligible.filter { recent[$0.id] == nil }
+                if !fresh.isEmpty { return (fresh, request) }
+                for track in eligible {
+                    guard let playedAt = recent[track.id] else { continue }
+                    if let previous = fallback.flatMap({ recent[$0.id] }), previous <= playedAt { continue }
+                    fallback = track
+                }
+            } catch {
+                try Task.checkCancellation()
+                if error is CancellationError { throw error }
+                if let fallback { return ([fallback], request) }
+                throw error
+            }
+        }
+        return (fallback.map { [$0] } ?? [], budget)
+    }
+
     private func advanceFMFromEnd() {
         guard isPersonalFM, recovery == nil, let index = queue.firstIndex(where: { $0.id == activeEntry }), queue.indices.contains(index + 1) else { return }
         startRecovery(entries: queue, index: index + 1, title: queueTitle, kind: .personalFM, forceFollow: false)
@@ -1049,5 +1110,5 @@ final class PlayerSession: ObservableObject {
             catch { if !Task.isCancelled && owner == online.account?.id { notice = "已跳过，但不喜欢反馈未保存：" + error.localizedDescription } }
         }
     }
-    func shutdown() { chorus.cancel(); cancelFMRequests(); for task in fmFeedbackTasks.values { task.cancel() }; cancelPreparation(); cancelRecovery(); persist(); cancelPreparation(); cancelScan(); online.shutdown(); audio.shutdown() }
+    func shutdown() { fmRecent.flush(); chorus.cancel(); cancelFMRequests(); for task in fmFeedbackTasks.values { task.cancel() }; cancelPreparation(); cancelRecovery(); persist(); cancelPreparation(); cancelScan(); online.shutdown(); audio.shutdown() }
 }

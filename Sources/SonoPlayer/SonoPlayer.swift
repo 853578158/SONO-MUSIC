@@ -35,6 +35,48 @@ struct Cover: View {
     }
 }
 
+private struct ConsoleCover: View {
+    let track: LocalTrack?
+    let size: CGFloat
+    @Environment(\.displayScale) private var displayScale
+    @Environment(\.sonoWindowContentVisible) private var visible
+    @State private var request: AlbumCoverRequest<ArtworkBitmap>?
+    @State private var replacement: CGImage?
+
+    var body: some View {
+        Group {
+            if let replacement {
+                Image(decorative: replacement, scale: displayScale).resizable().scaledToFill()
+            } else if let image = ArtworkCache.shared.image(track?.coverURL) {
+                Image(nsImage: image).resizable().scaledToFill()
+            } else {
+                SourcePlaylistArtwork(url: track?.coverURL, size: size)
+            }
+        }
+        .onChange(of: track, initial: true) { refresh() }
+        .onChange(of: visible) { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed)) { _ in refresh() }
+        .onDisappear { reset() }
+    }
+
+    private func reset() {
+        request?.cancel()
+        request = nil
+        replacement = nil
+    }
+
+    private func refresh() {
+        reset()
+        let preferences = AlbumCoverPreferences.current
+        guard visible, preferences.archive, let track, track.online != nil else { return }
+        let pixels = Int(ceil(size * displayScale))
+        let store = BrowseArtworkStore.shared
+        request = AlbumCoverRequest(item: .song(track), pixels: pixels, preferences: preferences,
+            load: { url, receive in store.request(url, pixels: pixels, center: true, completion: receive) },
+            cancel: { store.cancel($0) }, receive: { replacement = $0.image })
+    }
+}
+
 private struct ConsoleArtworkRotation: ViewModifier {
     let playing: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -596,14 +638,14 @@ struct SonoScene: View {
                 // Transparent perimeter surfaces keep browsing gestures inside the content area.
                 if !lyricsSettled {
                     if !session.sidebarOpen {
-                        WindowDragStrip(draggable: false).frame(width: 16, height: max(0, geometry.size.height - 32)).position(x: 8, y: 32 + (geometry.size.height - 32) / 2)
+                        WindowInputShield().frame(width: 16, height: max(0, geometry.size.height - 32)).position(x: 8, y: 32 + (geometry.size.height - 32) / 2)
                     }
                     if !session.queueOpen {
-                        WindowDragStrip(draggable: false).frame(width: 16, height: max(0, geometry.size.height - 32)).position(x: geometry.size.width - 8, y: 32 + (geometry.size.height - 32) / 2)
+                        WindowInputShield().frame(width: 16, height: max(0, geometry.size.height - 32)).position(x: geometry.size.width - 8, y: 32 + (geometry.size.height - 32) / 2)
                     }
                     let leftInset = session.sidebarOpen ? sourceWidth : 0
                     let rightInset = session.queueOpen ? drawerWidth : 0
-                    WindowDragStrip(draggable: false).frame(width: geometry.size.width - leftInset - rightInset, height: 16)
+                    WindowInputShield().frame(width: geometry.size.width - leftInset - rightInset, height: 16)
                         .position(x: (geometry.size.width + leftInset - rightInset) / 2, y: geometry.size.height - 8)
                 }
                 }.disabled(searchSuggestionsOpen).allowsHitTesting(!searchSuggestionsOpen)
@@ -639,12 +681,13 @@ struct SonoScene: View {
                 .accessibilityHidden(!session.lyricsOpen)
                 .clipped()
                 .zIndex(3)
-                titlebar.frame(height: SonoDesktopTokens.Spacing.s32)
+                Color.clear.contentShape(Rectangle()).gesture(WindowDragGesture())
+                    .frame(height: SonoDesktopTokens.Spacing.s32)
                     .frame(maxHeight: .infinity, alignment: .top)
                     .zIndex(5)
                 if accountOpen {
                     ZStack(alignment: .topTrailing) {
-                        WindowDragStrip(draggable: false, clicked: { accountOpen = false })
+                        WindowInputShield(clicked: { accountOpen = false })
                             .frame(maxWidth: .infinity, maxHeight: .infinity)
                             .accessibilityLabel("关闭账号列表")
                         OnlineAccountPanel(online: online, order: $accountRowOrder) {
@@ -683,6 +726,7 @@ struct SonoScene: View {
                 }
                 .onAppear {
                     browser.onInteraction = { browser.afterFocus = nil; session.stopFollowing() }
+                    session.menuBarFavoriteAction = { track in songActions(track).first { $0.kind == .favorite } }
                     session.onDismissFloating = {
                         homeVolumeExpanded = false
                         collapseSearch(); capsuleTip = nil
@@ -903,7 +947,7 @@ struct SonoScene: View {
     private var visibleOnlineNotice: String? { !session.lyricsOpen && session.onlineShowing ? online.notice : nil }
     private var visibleLoadingNotice: String? {
         guard !session.lyricsOpen, !titleCapsuleVisible else { return nil }
-        if online.loading || online.restoringAccount { return "正在加载" }
+        if online.waitingForOnlineContent { return "正在加载" }
         return nil
     }
     private var toastExit: Animation { .easeIn(duration: reduceMotion ? 0.10 : 0.22) }
@@ -970,36 +1014,6 @@ struct SonoScene: View {
         }
     }
 
-    @State private var titlebarDragging = false
-
-    private var titlebar: some View {
-        WindowDragStrip()
-            .overlay {
-                if titlebarDragging {
-                    ZStack {
-                        Color(nsColor: SonoGeneratedColors.floatingBackground)
-                        Text("SONO MUSIC")
-                            .font(SonoTypography.font(size: SonoDesktopTokens.FontSize.caption, weight: SonoDesktopTokens.FontWeight.semibold))
-                            .foregroundStyle(Color(nsColor: SonoGeneratedColors.navigationText))
-                    }
-                    .allowsHitTesting(false)
-                }
-            }
-            .onReceive(NotificationCenter.default.publisher(for: NSWindow.didMoveNotification)) { notification in
-                guard let window = notification.object as? NSWindow, window === session.window,
-                      NSEvent.pressedMouseButtons & 1 != 0 else { return }
-                titlebarDragging = true
-            }
-            .task(id: titlebarDragging) {
-                guard titlebarDragging else { return }
-                // Window Server can consume the mouse-up during a native window drag.
-                while NSEvent.pressedMouseButtons & 1 != 0 {
-                    do { try await Task.sleep(for: .milliseconds(33)) }
-                    catch { return }
-                }
-                titlebarDragging = false
-            }
-    }
     private func openCatalog(_ track: LocalTrack, album: Bool) {
         guard let info = track.online else { return }
         if album {
@@ -1410,10 +1424,10 @@ struct SonoScene: View {
                         let id = "playlist/" + playlist.id
                         let playing = hasCapsulePlaybackSource && capsulePlayingKind == .playlist(playlist.id)
                         let cover = playlist.isFavorites == true ? online.firstCover(playlistID: playlist.id) ?? playlist.cover : playlist.cover
-                        capsuleItem(playlist.name, id: id, selected: capsuleSelectionID == id, artwork: true,
+                        capsuleItem(session.online.playlistDisplayTitle(.playlist(playlist.id), fallback: playlist.name), id: id, selected: capsuleSelectionID == id, artwork: true,
                                     pending: online.pendingSourceKey == id, playingSource: playing,
                                     warm: { online.warmPlaylist(playlist) },
-                                    action: { openOnline(.playlist(playlist.id), playlist.name) }) {
+                                    action: { openOnline(.playlist(playlist.id), session.online.playlistDisplayTitle(.playlist(playlist.id), fallback: playlist.name)) }) {
                             SourcePlaylistArtwork(url: cover)
                                 .clipShape(Circle())
                         }
@@ -1456,13 +1470,7 @@ struct SonoScene: View {
                 Button {
                     session.closeLyrics(); session.locatePlaying()
                 } label: {
-                    Group {
-                        if let image = ArtworkCache.shared.image(track?.coverURL) {
-                            Image(nsImage: image).resizable().scaledToFill()
-                        } else {
-                            SourcePlaylistArtwork(url: track?.coverURL, size: SonoDesktopTokens.Cover.console * scale)
-                        }
-                    }
+                    ConsoleCover(track: track, size: SonoDesktopTokens.Cover.console * scale)
                     .frame(width: SonoDesktopTokens.Cover.console * scale, height: SonoDesktopTokens.Cover.console * scale).clipShape(Circle())
                     .modifier(ConsoleArtworkRotation(playing: session.audio.isPlaying && !loading))
                     .contentShape(Circle())
@@ -1861,11 +1869,11 @@ struct SonoScene: View {
         ForEach(playlists) { playlist in
             let playing = hasCapsulePlaybackSource && capsulePlayingKind == .playlist(playlist.id)
             let cover = playlist.isFavorites == true ? online.firstCover(playlistID: playlist.id) ?? playlist.cover : playlist.cover
-            SourcePlaylistRow(title: playlist.name, count: playlist.count, isPlaylistCover: true,
+            SourcePlaylistRow(title: session.online.playlistDisplayTitle(.playlist(playlist.id), fallback: playlist.name), count: playlist.count, isPlaylistCover: true,
                               selected: capsuleSelectionID == "playlist/" + playlist.id,
                               playbackActive: playing ? session.audio.isPlaying : nil,
                               warm: { online.warmPlaylist(playlist) },
-                              action: { openOnline(.playlist(playlist.id), playlist.name, keepSourcePanelOpen: true) }) {
+                              action: { openOnline(.playlist(playlist.id), session.online.playlistDisplayTitle(.playlist(playlist.id), fallback: playlist.name), keepSourcePanelOpen: true) }) {
                 SourcePlaylistArtwork(url: cover)
                     .clipShape(RoundedRectangle(cornerRadius: 4))
             }
@@ -1984,16 +1992,14 @@ struct SonoScene: View {
 
 }
 
-struct WindowDragStrip: NSViewRepresentable {
-    var draggable = true
+private struct WindowInputShield: NSViewRepresentable {
     var clicked: () -> Void = {}
-    func makeNSView(context: Context) -> DragStrip { let view = DragStrip(); view.draggable = draggable; view.clicked = clicked; return view }
-    func updateNSView(_ nsView: DragStrip, context: Context) { nsView.draggable = draggable; nsView.clicked = clicked }
-    final class DragStrip: NSView {
-        var draggable = true
+    func makeNSView(context: Context) -> Shield { Shield() }
+    func updateNSView(_ view: Shield, context: Context) { view.clicked = clicked }
+    final class Shield: NSView {
         var clicked: () -> Void = {}
         override var mouseDownCanMoveWindow: Bool { false }
-        override func mouseDown(with event: NSEvent) { if draggable { window?.performDrag(with: event) } else { clicked() } }
+        override func mouseDown(with event: NSEvent) { clicked() }
         override func mouseDragged(with event: NSEvent) { }
         override func mouseUp(with event: NSEvent) { }
         override func rightMouseDown(with event: NSEvent) { }
@@ -2039,6 +2045,34 @@ final class SonoWindow: NSWindow, NSWindowDelegate {
         super.init(contentRect: contentRect, styleMask: styleMask, backing: backing, defer: flag)
     }
 
+    private var moveEndCheck: Timer?
+
+    private func updateTitlebar(at point: NSPoint) {
+        let top = NSRect(x: 0, y: frame.height - SonoDesktopTokens.Spacing.s32,
+                         width: frame.width, height: SonoDesktopTokens.Spacing.s32)
+        let transparent = !top.contains(point)
+        if titlebarAppearsTransparent != transparent {
+            titlebarAppearsTransparent = transparent
+        }
+    }
+
+    private func prepareTitlebarForDrag() {
+        guard moveEndCheck == nil else { return }
+        titlebarAppearsTransparent = false
+        // AppKit owns the drag and can consume the mouse-up before sendEvent.
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] timer in
+            guard NSEvent.pressedMouseButtons & 1 == 0 || self == nil else { return }
+            timer.invalidate()
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.moveEndCheck = nil
+                self.updateTitlebar(at: self.mouseLocationOutsideOfEventStream)
+            }
+        }
+        moveEndCheck = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
     weak var searchClickRegion: SearchClickRegion.Region?
     var browser: MusicBrowser { session.online.browser }
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -2048,6 +2082,16 @@ final class SonoWindow: NSWindow, NSWindowDelegate {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if moveEndCheck == nil {
+            switch event.type {
+            case .mouseMoved, .mouseEntered, .mouseExited:
+                updateTitlebar(at: mouseLocationOutsideOfEventStream)
+            default: break
+            }
+        }
+        if event.type == .leftMouseDown, frame.height - event.locationInWindow.y <= SonoDesktopTokens.Spacing.s32 {
+            prepareTitlebarForDrag()
+        }
         if event.type == .leftMouseDown, let region = searchClickRegion, region.window === self,
            !region.bounds.contains(region.convert(event.locationInWindow, from: nil)) {
             region.onOutsideClick?()
@@ -2084,8 +2128,9 @@ final class SonoWindow: NSWindow, NSWindowDelegate {
     }
     override func setFrame(_ frameRect: NSRect, display flag: Bool) {
         var target = frameRect
-        if !styleMask.contains(.fullScreen), let size = legalFrameSize(frameRect.size) {
-            target.origin.y += target.height - size.height; target.size = size
+        if frameRect.size != frame.size, !styleMask.contains(.fullScreen), let size = legalFrameSize(frameRect.size) {
+            target.origin.y += target.height - size.height
+            target.size = size
         }
         super.setFrame(target, display: flag)
     }
@@ -2099,11 +2144,12 @@ final class SonoWindow: NSWindow, NSWindowDelegate {
             let alert = NSAlert(); alert.messageText = "此屏幕无法容纳最小窗口"
             alert.informativeText = "SONO MUSIC需要至少800×650的可用内容区。请调整显示器缩放或移回较大的屏幕。"; alert.runModal(); return
         }
-        let area = screen.visibleFrame
-        var target = frame; target.size = size
-        target.origin.x = max(area.minX, min(target.minX, area.maxX - size.width))
-        target.origin.y = max(area.minY, min(target.minY, area.maxY - size.height))
-        if target != frame { setFrame(target, display: true) }
+        // AppKit owns the window position during a cross-display drag.
+        guard size != frame.size else { return }
+        var target = frame
+        target.origin.y = frame.maxY - size.height
+        target.size = size
+        setFrame(target, display: true)
     }
     func windowDidExitFullScreen(_ notification: Notification) { windowDidChangeScreen(notification) }
     override func toggleFullScreen(_ sender: Any?) {
@@ -2134,7 +2180,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         (SonoAppearance(rawValue: defaults.string(forKey: "appearance") ?? "") ?? .initialValue).apply()
         let window = SonoWindow(session: session, contentRect: NSRect(x: 0, y: 0, width: 1440, height: 900), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "SONO MUSIC"
-        window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden
+        window.acceptsMouseMovedEvents = true
+        window.titlebarAppearsTransparent = true
+        window.titleVisibility = .hidden
         window.isMovableByWindowBackground = false
         window.contentMinSize = NSSize(width: 800, height: 650)
         window.delegate = window

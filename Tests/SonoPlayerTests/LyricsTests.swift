@@ -9,6 +9,14 @@ import QuartzCore
 import simd
 
 func lyricsParsingTests() throws {
+    let menuLines = [(1.0, 3.0), (3.4, 5.0), (12.0, 15.0)].map {
+        LyricLine(start: $0.0, end: $0.1, words: [])
+    }
+    let menuTiming = LyricTiming(lines: menuLines)
+    for (time, expected) in [(0.0, nil), (3.0, 0), (3.39, 0), (3.4, 1), (5.0, nil), (12.0, 2), (15.0, nil)] as [(Double, Int?)] {
+        try check(menuTiming.menuBarLineIndex(at: time, lines: menuLines) == expected)
+    }
+
     // Original lyrics encrypted using pinned LDDC's Python core.
     let qrcVectors = [
         ("d6a2be95d6447372feb48b981074ab7c4d9c0e2dd72ce65eca8cbd6bfb78f706a6fc4e4ad426493247461c49b0c34488b38dd3c125619fcada4f3bf20361faf5", "[1000,800]星(1000,400) A!(1400,400)\n[2000,400]光(2000,400)\n[3000,500]到站(3000,500)"),
@@ -567,6 +575,10 @@ func lyricsSpectrumTests() throws {
         return result
     }
     audio.seek(2)
+    canvas.setPresented(false)
+    canvas.configure(document,revision:1,status:"",audio:audio,reduced:false,contrast:false)
+    canvas.configure(document,revision:1,status:"",audio:audio,reduced:false,contrast:false,layoutMoving:true)
+    canvas.setPresented(true)
     canvas.configure(document,revision:1,status:"",audio:audio,reduced:false,contrast:false)
     try check(imageParents(canvas.layer!).contains { $0.transform.m42 < -2 })
     audio.seek(0)

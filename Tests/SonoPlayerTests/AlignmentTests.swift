@@ -82,6 +82,11 @@ func nativeSourceAssets() throws {
 
 @MainActor
 func queueInteractionTests() throws {
+    var compact = QueueRowMotion(width: 240, cover: 32, rowHeight: 52)
+    compact.side = -1
+    compact.x = -compact.distance
+    let moreButtonCenter = compact.width - QueueRowMotion.chromeLeadingMargin - SonoDesktopTokens.Component.control / 2
+    try check(abs(compact.deleteCapsuleFrame.midX - moreButtonCenter) < 0.01)
     for width in [300.0,650.0] {
         for direction in [-1.0,1.0] {
             var m = QueueRowMotion(width:width,cover:44,rowHeight:72)
@@ -90,9 +95,10 @@ func queueInteractionTests() throws {
             for _ in 0..<300 { m.advance(1.0/120) }
             try check(m.mode == .open && abs(m.x-direction*58) < 0.01)
             let leading = direction > 0 ? QueueRowMotion.chromeLeadingMargin : 0
+            let trailing = direction < 0 ? QueueRowMotion.chromeLeadingMargin + (SonoDesktopTokens.Component.control - m.cover) / 2 : 0
             let openFrame = m.deleteCapsuleFrame
             try check(abs(openFrame.width - 44) < 0.01)
-            try check(direction < 0 ? abs(openFrame.maxX - width) < 0.01 : abs(openFrame.minX - leading) < 0.01)
+            try check(direction < 0 ? abs(openFrame.maxX - (width - trailing)) < 0.01 : abs(openFrame.minX - leading) < 0.01)
             let restingGap = abs(m.x) - openFrame.width
             var tapped = m
             tapped.commit()
@@ -100,10 +106,10 @@ func queueInteractionTests() throws {
                 tapped.advance(1.0/120)
                 let capsule = tapped.deleteCapsuleFrame
                 let gap = direction < 0 ? capsule.minX - (width + tapped.x) : tapped.x + leading - capsule.maxX
-                let expectedGap = direction > 0 ? max(restingGap, tapped.x + leading - width) : restingGap
+                let expectedGap = direction > 0 ? max(restingGap, tapped.x + leading - width) : max(restingGap - trailing, -width - tapped.x)
                 try check(abs(gap - expectedGap) < 0.01)
             }
-            try check(abs(tapped.deleteCapsuleFrame.minX - leading) < 0.01 && abs(tapped.deleteCapsuleFrame.maxX - width) < 0.01)
+            try check(abs(tapped.deleteCapsuleFrame.minX - leading) < 0.01 && abs(tapped.deleteCapsuleFrame.maxX - (width - trailing)) < 0.01)
             var shortReverse = m
             _ = shortReverse.begin(1); shortReverse.update(-direction*100,at:1.1)
             try check(abs(shortReverse.x-direction*28) < 0.01)
@@ -113,7 +119,7 @@ func queueInteractionTests() throws {
             _ = m.begin(2); m.update(direction*width*2,at:2.1)
             for _ in 0..<120 { m.advance(1.0/120) }
             try check(m.mode == .dragging) // Holding beyond the threshold never commits.
-            try check(abs(m.deleteCapsuleFrame.minX - leading) < 0.01 && abs(m.deleteCapsuleFrame.maxX - width) < 0.01)
+            try check(abs(m.deleteCapsuleFrame.minX - leading) < 0.01 && abs(m.deleteCapsuleFrame.maxX - (width - trailing)) < 0.01)
             m.end(3)
             try check(m.mode == .deleting)
             for _ in 0..<120 { m.advance(1.0/120) }

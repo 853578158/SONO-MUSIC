@@ -50,3 +50,78 @@ struct SessionStore {
         try JSONEncoder().encode(state).write(to: url, options: .atomic)
     }
 }
+
+@MainActor
+final class FMRecentPlayback {
+    private var records: [String: [String: Date]] = [:]
+    private var pending: (URL, [String: [String: Date]])?
+    private var saveTask: Task<Void, Never>?
+    private let disk = DispatchQueue(label: "Sono.FMRecentPlayback")
+
+    func load(_ url: URL) throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        records = try JSONDecoder().decode([String: [String: Date]].self, from: Data(contentsOf: url))
+        prune()
+    }
+
+    func recent(account: String) -> [String: Date] {
+        prune()
+        return records[account] ?? [:]
+    }
+
+    func record(_ id: String, account: String, url: URL, persistent: Bool) {
+        prune()
+        records[account, default: [:]][id] = Date()
+        if persistent { schedule(url) }
+    }
+
+    func setPersistence(_ enabled: Bool, url: URL) {
+        if enabled {
+            prune()
+            schedule(url)
+        } else {
+            saveTask?.cancel()
+            pending = nil
+            disk.sync {
+                if FileManager.default.fileExists(atPath: url.path) {
+                    do { try FileManager.default.removeItem(at: url) }
+                    catch { NSLog("Unable to clear FM history: %@", error.localizedDescription) }
+                }
+            }
+        }
+    }
+
+    private func prune() {
+        let cutoff = Date().addingTimeInterval(-7 * 24 * 3600)
+        records = records.mapValues { $0.filter { $0.value > cutoff } }.filter { !$0.value.isEmpty }
+    }
+
+    private func schedule(_ url: URL) {
+        pending = (url, records)
+        guard saveTask == nil || saveTask?.isCancelled == true else { return }
+        saveTask = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(2)) }
+            catch { return }
+            guard let self else { return }
+            self.saveTask = nil
+            self.enqueueWrite()
+        }
+    }
+
+    private func enqueueWrite() {
+        guard let (url, snapshot) = pending else { return }
+        pending = nil
+        disk.async {
+            do {
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try JSONEncoder().encode(snapshot).write(to: url, options: .atomic)
+            } catch { NSLog("Unable to save FM history: %@", error.localizedDescription) }
+        }
+    }
+
+    func flush() {
+        saveTask?.cancel()
+        enqueueWrite()
+        disk.sync {}
+    }
+}
