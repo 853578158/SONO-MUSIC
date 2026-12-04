@@ -289,6 +289,7 @@ struct ValidationMain {
                 print("PASS live NetEase chorus: \(ranges)")
                 return
             }
+            if CommandLine.arguments.contains("--fm-recent-tests") { try personalFMRecentPersistence(); return }
             if CommandLine.arguments.contains("--fm-browser-sync-tests") { try await personalFMPlaybackIntegration(); try await personalFMEntryAndLegacyCache(); return }
             if CommandLine.arguments.contains("--console-feedback-tests") { try await recommendationConsoleFeedback(); try await recommendationPageIsolation(); return }
             if CommandLine.arguments.contains("--daily-style-tests") { try await dailyStyleRecommendationTests(); try await dailyRecommendationLateResponseTests(); return }
@@ -317,7 +318,7 @@ struct ValidationMain {
                 print("PASS cancelled candidates, rapid skips and edited queue navigation")
                 return
             }
-            if CommandLine.arguments.contains("--queue-interaction-tests") { try queueInteractionTests(); try queuePresentationTests(); try await stage3QueuePersistence(); print("PASS shared queue gesture, feedback, presentation and persistence tests"); return }
+            if CommandLine.arguments.contains("--queue-interaction-tests") { try queueInteractionTests(); try queuePresentationTests(); try await stage3QueuePersistence(); try await queueFooterPaginationTests(); print("PASS shared queue gesture, feedback, presentation and persistence tests"); return }
             if CommandLine.arguments.contains("--lyrics-canvas-tests") { try await lyricsCanvasInterruptionTests(); return }
             if CommandLine.arguments.contains("--lyrics-playback-tests") {
                 let audio = AudioIntegration()

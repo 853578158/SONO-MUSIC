@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import CryptoKit
 import Foundation
 
@@ -609,6 +610,21 @@ func boundCredentialValidationRaces() async throws {
     try check(same.browser.visit == visit && published.allSatisfy { $0 })
     try check(try credentials.loadSaved().session?.account.name == "Verified")
     same.shutdown()
+
+    // Only the playlist index survived. Opening a second uncached playlist
+    // during profile validation must resume that exact request on verification.
+    let second = OnlinePlaylist(try OnlineJSON(data: Data(#"{"id":"Q","name":"Second","trackCount":1}"#.utf8)))
+    try cache.save(OnlineCache.Document(playlists: [playlist, second], pages: []), owner: account.id)
+    let indexOnly = OnlineSession(client: mockClient([
+        .init(body: profile, delay: 0.25), .init(body: emptyPlaylists), .init(body: detail)
+    ]), credentials: credentials, cache: cache)
+    indexOnly.restore()
+    try await waitUntil { indexOnly.restoringAccount && indexOnly.playlists.count == 2 }
+    indexOnly.open(.playlist("Q"), title: "Second")
+    try check(indexOnly.waitingForOnlineContent)
+    try await waitUntil { indexOnly.page?.kind == .playlist("Q") && !indexOnly.loading }
+    try check(indexOnly.page?.tracks.count == 1 && !indexOnly.waitingForOnlineContent)
+    indexOnly.shutdown()
 
     try cache.save(OnlineCache.Document(playlists: [playlist], pages: [page]), owner: account.id)
     try credentials.saveSession("MUSIC_U=synthetic-bound", account: account)
@@ -1332,6 +1348,34 @@ func recommendationConsoleFeedback() async throws {
 }
 
 @MainActor
+func personalFMRecentPersistence() throws {
+    let url = try temporaryDirectory().appendingPathComponent("fm-recent-v1.json")
+    let now = Date()
+    let data = try JSONEncoder().encode(["netease/1": ["expired": now.addingTimeInterval(-604_801)]])
+    try data.write(to: url)
+    let store = FMRecentPlayback()
+    try store.load(url)
+    try check(store.recent(account: "netease/1").isEmpty)
+    for id in 0..<1_400 {
+        store.record(String(id), account: "netease/1", url: url, persistent: true)
+    }
+    store.flush()
+    let start = ContinuousClock.now
+    let restored = FMRecentPlayback()
+    try restored.load(url)
+    let lookupStart = ContinuousClock.now
+    let recent = restored.recent(account: "netease/1")
+    try check(recent.count == 1_400 && recent["0"] != nil)
+    try check(restored.recent(account: "qq/1").isEmpty && restored.recent(account: "netease/2").isEmpty)
+    print("PASS FM history: \(try Data(contentsOf: url).count) bytes; load \(start.duration(to: lookupStart)); lookup \(lookupStart.duration(to: .now))")
+    restored.record("pending", account: "netease/1", url: url, persistent: true)
+    restored.setPersistence(false, url: url)
+    restored.flush()
+    try check(!FileManager.default.fileExists(atPath: url.path))
+    try check(restored.recent(account: "netease/1")["pending"] != nil)
+}
+
+@MainActor
 func personalFMRequestOwnership() async throws {
     let controller = PersonalFMController()
     let track = OnlineSong(try OnlineJSON(data: Data(songJSON(1).utf8))).track
@@ -1866,4 +1910,44 @@ func onlineInsertionRejectsLatePrewarm() async throws {
     session.step(1, automatic: true)
     try await waitUntil { session.audio.current?.id == tracks[1].id && !session.audio.isLoading }
     print("PASS online insertion takes priority and resumes the original source")
+}
+
+@MainActor
+func queueFooterPaginationTests() async throws {
+    let root = try temporaryDirectory()
+    let tracks = try (1...103).map { OnlineSong(try OnlineJSON(data: Data(songJSON($0).utf8))).track }
+    let entries = tracks.prefix(50).map { QueueEntry(track: $0) }
+    let ids = tracks.map(\.id)
+    let replies = [51...100, 101...103].map { range in
+        OnlineReply(body: "{\"code\":200,\"songs\":[" + range.map(songJSON).joined(separator: ",") + "]}")
+    }
+    let online = OnlineSession(client: mockClient(replies), cache: OnlineCache(root: root))
+    try SessionStore(url: root.appendingPathComponent("session-v1.json")).save(
+        SessionDocument(queue: entries, active: entries[0].id, queueSourceKind: .playlist("P"), referenceOrder: ids))
+    let session = PlayerSession(store: FolderStore(url: root.appendingPathComponent("folders.json")), online: online)
+    defer { session.shutdown() }
+    session.restore()
+    try await waitUntil { !session.scanning }
+    let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 640),
+                          styleMask: [.titled], backing: .buffered, defer: false)
+    let host = NSHostingView(rootView: QueueContent(session: session, state: QueuePresentationState(), scale: 1))
+    window.contentView = host
+    window.orderFront(nil)
+    defer { window.orderOut(nil) }
+    func scrollView(in view: NSView) -> NSScrollView? {
+        if let scroll = view as? NSScrollView { return scroll }
+        return view.subviews.compactMap { scrollView(in: $0) }.first
+    }
+    try await waitUntil { scrollView(in: host)?.documentView?.bounds.height ?? 0 > 3000 }
+    guard let scroll = scrollView(in: host), let document = scroll.documentView else {
+        throw CheckFailure.failed("Queue scroll view missing")
+    }
+    for count in [100, 103] {
+        let previousHeight = document.bounds.height
+        scroll.contentView.scroll(to: CGPoint(x: 0, y: previousHeight - scroll.contentView.bounds.height))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        try await waitUntil { session.upcoming.count == count && document.bounds.height > previousHeight }
+    }
+    try check(session.queue.map { $0.track.id } == ids)
+    try check(session.nextQueueSongIDs(limit: 50).isEmpty)
 }

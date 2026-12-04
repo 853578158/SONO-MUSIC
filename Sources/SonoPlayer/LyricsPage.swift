@@ -565,7 +565,8 @@ struct LyricsPage<Controls: View>: View {
                 bottomMetadataVisible = LyricsPageLayout.showsBottomMetadata(height: height, previouslyVisible: bottomMetadataVisible)
             }
             .onChange(of: narrow, initial: true) { _, value in wasStacked = value }
-            .onChange(of: track?.coverURL, initial: true) { _, url in artwork.load(url) }
+            .onChange(of: track, initial: true) { _, value in artwork.loadTrack(value) }
+            .onReceive(NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed)) { _ in artwork.loadTrack(track) }
         }
         .onAppear { lyrics.load(track,online:session.online) }
         .onChange(of:track?.id) { _,_ in lyrics.load(track,online:session.online) }

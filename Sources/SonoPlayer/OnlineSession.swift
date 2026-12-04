@@ -226,6 +226,13 @@ final class OnlineSession: ObservableObject {
     }
     @Published private(set) var authentication = OnlineAuthentication.signedOut
     var restoringAccount: Bool { authentication == .restoring }
+    var waitingForOnlineContent: Bool {
+        if loading {
+            if case .playlist = pendingKind, page?.kind == pendingKind, page?.tracks.isEmpty == false { return false }
+            return true
+        }
+        return restoringAccount && (playlists.isEmpty || (requestedPage != nil && requestedPage?.kind != page?.kind))
+    }
     private var verificationTask: Task<OnlineAccount, Error>?
     @Published private(set) var playlistsLoading = false
     @Published private(set) var qrImage: NSImage?
@@ -478,6 +485,17 @@ final class OnlineSession: ObservableObject {
             }
         } catch { guard revision == accountRevision else { return nil }; return "无法替换推荐：" + error.localizedDescription }
     }
+    var fmAccountKey: String? {
+        account.map { activePlatform.rawValue + "/" + $0.id }
+    }
+
+    func playlistDisplayTitle(_ kind: OnlinePageKind?, fallback: String) -> String {
+        guard case .playlist(let id) = kind, let owner = account?.id,
+              playlists.contains(where: { $0.id == id && $0.ownerID == owner && $0.isFavorites == true && $0.subscribed != true })
+        else { return fallback }
+        return "我喜欢的音乐"
+    }
+
     func requestPersonalFM(_ selection: PersonalFMSelection) async throws -> [LocalTrack] {
         guard authentication == .verified else { throw OnlineError.loginRequired }
         let revision = accountRevision
@@ -540,7 +558,7 @@ final class OnlineSession: ObservableObject {
                     let document = await cacheIO.load(owner: binding.account.id)
                     try Task.checkCancellation()
                     guard revision == accountRevision, login == loginRevision else { return }
-                    if !document.playlists.isEmpty, !document.pages.isEmpty {
+                    if !document.playlists.isEmpty || !document.pages.isEmpty {
                         cookie = saved.cookie; account = binding.account
                         cachedPages = document.pages; cachedPagesOwner = binding.account.id; playlists = document.playlists
                         selectStartupPlaylist()
@@ -766,7 +784,13 @@ final class OnlineSession: ObservableObject {
         loadPlaylists()
         // Cache publication already owns the page; verification does not reset
         // its generation, geometry, covers or entrance clock.
-        if sameAccount, let page, page.isCached, !page.canReuseCompletePage(), !loading { loadPage() }
+        if sameAccount, !loading {
+            if case .playlist = requestedPage?.kind {
+                loadPage(refreshPlaylist: true)
+            } else if let page, page.isCached, !page.canReuseCompletePage() {
+                loadPage()
+            }
+        }
         if let persistenceNotice { notice = persistenceNotice }
     }
     private func accountSwitchDestination() -> (kind: OnlinePageKind, title: String, focus: String?, draft: String)? {
@@ -1417,6 +1441,7 @@ final class OnlineSession: ObservableObject {
     private func publish(_ value: OnlinePage) {
         let keepRecommendationList = browser.quickListOpen && page?.kind.isDailyRecommendation == true && value.kind.isDailyRecommendation
         var next = value
+        next.title = playlistDisplayTitle(next.kind, fallback: next.title)
         browser.sourceOwner = account?.id ?? "guest"
         browser.sourceTotal = next.total
         let orderedIDs = next.items?.map(\.id) ?? next.ids.map { activePlatform.rawValue + "/" + $0 }
@@ -1747,6 +1772,33 @@ final class OnlineSession: ObservableObject {
         current.tracks = current.ids.compactMap { known["netease/" + $0] }
         page = current; pages[current.kind.key] = current
     }
+    func queuePlaylist(_ kind: OnlinePageKind) -> OnlinePage? {
+        pages[kind.key] ?? cachedPages.last { $0.kind == kind }
+    }
+
+    func queueSongs(_ ids: [String], playlist: OnlinePageKind) async throws -> [LocalTrack] {
+        let revision = accountRevision
+        let cached = queuePlaylist(playlist)?.tracks ?? []
+        var known = Dictionary(cached.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let missing = ids.filter { known[$0] == nil }
+        if !missing.isEmpty {
+            guard missing.allSatisfy({ $0.hasPrefix("netease/") }) else {
+                throw OnlineError.protocolFailure("歌单曲目详情暂不可用")
+            }
+            let values = try await fetchSongs(missing.map { String($0.dropFirst("netease/".count)) }, cookie: cookie)
+            try Task.checkCancellation()
+            guard revision == accountRevision else { throw CancellationError() }
+            for value in values {
+                let track = OnlineSong(value).track
+                known[track.id] = track
+            }
+        }
+        return try ids.map { id in
+            guard let track = known[id] else { throw OnlineError.protocolFailure("歌单曲目详情暂不可用") }
+            return track
+        }
+    }
+
     func resolveReferencedSong(_ id: String) async throws -> LocalTrack {
         if let track = page?.tracks.first(where: { $0.id == id }) { return track }
         let values = try await fetchSongs([String(id.dropFirst("netease/".count))], cookie: cookie)
@@ -1779,8 +1831,8 @@ final class OnlineSession: ObservableObject {
     }
 
     func qualityAccountKey(_ platform: OnlinePlatform) -> String? {
-        guard platform == activePlatform, let account, !cookie.isEmpty else { return nil }
-        return "audioQuality/" + platform.rawValue + "/" + account.id
+        guard platform == activePlatform, let key = fmAccountKey, !cookie.isEmpty else { return nil }
+        return "audioQuality/" + key
     }
 
     func preferredQuality(_ platform: OnlinePlatform) -> AudioQuality {

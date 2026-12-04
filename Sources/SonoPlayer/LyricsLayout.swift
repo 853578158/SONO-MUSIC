@@ -34,7 +34,7 @@ enum LyricsTimeline {
         }.sorted { $0.0 < $1.0 }
         guard let first = intervals.first else { return [] }
         var result:[Gap] = [], end = first.1, trusted = first.2
-        if first.2 && first.0 >= 5.8 { result.append(Gap(start:0,end:first.0)) }
+        if first.2 && first.0 >= LyricTiming.interludeDuration { result.append(Gap(start:0,end:first.0)) }
         for interval in intervals.dropFirst() {
             if interval.0 > end {
                 if trusted && interval.2 { result.append(Gap(start:end,end:interval.0)) }

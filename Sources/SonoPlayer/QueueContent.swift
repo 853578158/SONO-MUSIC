@@ -13,6 +13,17 @@ private struct QueueReorderGesture: ViewModifier {
                 .onChanged { changed($0, frame) }.onEnded { _ in ended() })
     }
 }
+@MainActor private final class QueueDragPosition: ObservableObject {
+    @Published var translation = CGSize.zero
+}
+
+private struct QueueDragOffset: ViewModifier {
+    @ObservedObject var position: QueueDragPosition
+    let origin: CGPoint
+    func body(content: Content) -> some View {
+        content.offset(x: origin.x, y: origin.y + position.translation.height)
+    }
+}
 private struct QueueScrollMetrics: Equatable { var offset = 0.0; var content = 0.0; var viewport = 0.0 }
 @MainActor private final class QueueViewport: ObservableObject {
     @Published var metrics = QueueScrollMetrics()
@@ -48,11 +59,16 @@ struct QueueContent: View {
     @ViewState private var scrollbarVisible = false
     @GestureState private var draggingScrollbar = false
     @ViewState private var scrollbarDragStart: CGFloat?
-    @ViewState private var dragOrder: [UUID] = []
-    @ViewState private var dragOriginal: [UUID] = []
+    @ViewState private var dragEntries: [QueueEntry] = []
+    @ViewState private var dragSourceIndex = 0
+    @ViewState private var dragTargetIndex = 0
     @ViewState private var dragFrame = CGRect.zero
-    @ViewState private var dragTranslation = CGSize.zero
+    @State private var dragPosition = QueueDragPosition()
     @ViewState private var dragScrollStart = 0.0
+    private static let pageSize = 50
+    @ViewState private var visibleCount = pageSize
+    @ViewState private var footerVisible = false
+    @ViewState private var pageFailed = false
     @ViewState private var queueBrowsing = false
     @StateObject private var dragClock = QueueDragClock()
     @ViewState private var landingEntry: UUID?
@@ -61,10 +77,8 @@ struct QueueContent: View {
     @ViewState private var landingTask: Task<Void, Never>?
     private var queueHistory: Bool { get { state.history } nonmutating set { state.history = newValue } }
     private var scrolling: Bool { queueScrollPhase != .idle || draggingEntry != nil || draggingScrollbar }
-    private var displayedEntries: [QueueEntry] {
-        guard draggingEntry != nil else { return session.upcoming }
-        let entries = Dictionary(uniqueKeysWithValues:session.upcoming.map { ($0.id,$0) })
-        return dragOrder.compactMap { entries[$0] }
+    private var queueDivider: NSColor {
+        embedded ? (ink.light ? SonoGeneratedColors.lyricsDividerLight : SonoGeneratedColors.lyricsDividerDark) : (colorScheme == .light ? SonoGeneratedColors.dividerLight : SonoGeneratedColors.dividerDark)
     }
     var body: some View {
         Group {
@@ -85,7 +99,7 @@ struct QueueContent: View {
             }
             .onChange(of: visible) { _, value in input.setActive(value); if !value { cancelInteractions() } }
             .onChange(of: state.history) { _, _ in cancelInteractions() }
-            .onChange(of: session.upcoming.map(\.id)) { _, _ in if draggingEntry != nil { finishQueueDrag(commit: false) } }
+            .onReceive(session.$queue.dropFirst()) { _ in if draggingEntry != nil { finishQueueDrag(commit: false) } }
             .onChange(of: session.activeEntry) { _, _ in
                 cancelInteractions()
                 if !queueBrowsing { queueScroll.scrollTo(edge: .top) }
@@ -172,7 +186,7 @@ struct QueueContent: View {
             }
             .padding(.leading, QueueRowMotion.chromeLeadingMargin)
             HStack(spacing: SonoDesktopTokens.Spacing.s8) {
-                Text(queueHistory ? "最近播放 · \(session.listeningRecords.count) 条" : "来自：\(session.queueTitle)").font(SonoTypography.font(size: SonoDesktopTokens.FontSize.caption)).foregroundStyle(Color(nsColor: queueSecondaryColor)).lineLimit(1)
+                Text(queueHistory ? "最近播放 · \(session.listeningRecords.count) 条" : "来自：\(session.online.playlistDisplayTitle(session.queueSourceKind, fallback: session.queueTitle))").font(SonoTypography.font(size: SonoDesktopTokens.FontSize.caption)).foregroundStyle(Color(nsColor: queueSecondaryColor)).lineLimit(1)
                 Spacer(minLength: 0)
                 if !queueHistory && session.canUndoClear { Button("撤销") { session.undoClear() }.buttonStyle(SonoQueueButtonStyle(normal: queueActionColor, light: queueUsesLightForeground, hover: controlHoverForeground)).disabled(!session.queueEditingAllowed) }
                 HStack(spacing: SonoDesktopTokens.Spacing.s8) {
@@ -211,8 +225,15 @@ struct QueueContent: View {
                         ForEach(session.listeningRecords) { record in queueRow(track: record.track, id: record.id, current: false, historical: true, scale: scale) }
                         if session.listeningRecords.isEmpty { Text("暂无播放历史").font(SonoTypography.font(size: SonoDesktopTokens.FontSize.caption)).foregroundStyle(Color(nsColor: queueSecondaryColor)).padding(.top, SonoDesktopTokens.Spacing.s16) }
                     } else {
-                        ForEach(displayedEntries) { entry in
+                        ForEach((draggingEntry == nil ? session.upcoming : dragEntries[...]).prefix(visibleCount)) { entry in
                             queueRow(track: entry.track, id: entry.id, current: entry.id == session.activeEntry, historical: false, scale: scale)
+                                .overlay(alignment: .bottom) {
+                                    if (draggingEntry != nil || landingEntry != nil), entry.id != (draggingEntry ?? landingEntry) {
+                                        Rectangle().fill(Color(nsColor: queueDivider)).frame(height: 1)
+                                            .padding(.horizontal, QueueRowMotion.chromeLeadingMargin)
+                                            .offset(y: 0.5).allowsHitTesting(false)
+                                    }
+                                }
                                 .offset(y: landingEntry == entry.id ? landingY : 0)
                                 .opacity(draggingEntry == entry.id ? 0 : 1)
                                 .modifier(QueueReorderGesture(changed: { value, frame in
@@ -222,7 +243,7 @@ struct QueueContent: View {
                                     updateQueueDrag(entry.id, translation: value.translation, frame: frame, scale: scale)
                                 }, ended: { NSCursor.pointingHand.set(); if draggingEntry == entry.id { finishQueueDrag(commit: true) } }))
                         }
-                        Color.clear.frame(height: 140)
+                        queueFooter
                         if session.upcoming.isEmpty { Text("选择歌曲播放后，当前歌曲与待播列表会显示在这里").font(SonoTypography.font(size: SonoDesktopTokens.FontSize.caption)).foregroundStyle(Color(nsColor: queueSecondaryColor)) }
                     }
                 }.padding(.leading, QueueRowMotion.leadingOverflow)
@@ -233,15 +254,17 @@ struct QueueContent: View {
                     if phase == .interacting || phase == .tracking { queueBrowsing = true }
                 }
                 .overlay {
-                    QueueDecorationSurface(input: input, divider: embedded ? (ink.light ? SonoGeneratedColors.lyricsDividerLight : SonoGeneratedColors.lyricsDividerDark) : (colorScheme == .light ? SonoGeneratedColors.dividerLight : SonoGeneratedColors.dividerDark), selectionForeground: lyricsPlaybackForeground, suppressedDividerID: draggingEntry ?? landingEntry)
-                        .allowsHitTesting(false)
+                    if draggingEntry == nil && landingEntry == nil {
+                        QueueDecorationSurface(input: input, divider: queueDivider, selectionForeground: lyricsPlaybackForeground)
+                            .allowsHitTesting(false)
+                    }
                 }
                 .overlay(alignment: .trailing) {
                     queueScrollbar.offset(x: horizontalInset - PanelScrollConfiguration.overlayThumbTrailingInset)
                 }
                 .overlay(alignment: .topLeading) {
-                    if let id = draggingEntry, let entry = session.upcoming.first(where: { $0.id == id }) {
-                        queueSongLabel(entry.track, scale: scale, artistColor: Color(nsColor: theme.foreground()), titleColor: Color(nsColor: theme.foreground()))
+                    if draggingEntry != nil, dragEntries.indices.contains(dragTargetIndex) {
+                        queueSongLabel(dragEntries[dragTargetIndex].track, scale: scale, artistColor: Color(nsColor: theme.foreground()), titleColor: Color(nsColor: theme.foreground()))
                             .padding(.trailing, QueueRowMotion.rowInset)
                             .frame(width: dragFrame.width, height: dragFrame.height)
                             .background {
@@ -250,7 +273,7 @@ struct QueueContent: View {
                                     .padding(.leading, -QueueRowMotion.chromeLeadingMargin)
                             }
                             .shadow(color: Color(nsColor: SonoGeneratedColors.queueDragShadow), radius: 15, y: 12)
-                            .offset(x: dragFrame.minX, y: dragFrame.minY + dragTranslation.height).allowsHitTesting(false)
+                            .modifier(QueueDragOffset(position: dragPosition, origin: dragFrame.origin)).allowsHitTesting(false)
                     }
                 }
                 .background { QueueDragClockSurface(clock: dragClock).frame(width: 0, height: 0) }
@@ -259,6 +282,40 @@ struct QueueContent: View {
             .padding(.top, embedded ? 0 : SonoChromeMetrics.topInset)
             .padding(.bottom, SonoDesktopTokens.Spacing.s16 * scale)
     }
+    @ViewBuilder private var queueFooter: some View {
+        let hasLocalPage = visibleCount < session.upcoming.count
+        let ids = hasLocalPage ? [] : session.nextQueueSongIDs(limit: Self.pageSize)
+        if hasLocalPage || !ids.isEmpty {
+            Group {
+                if pageFailed {
+                    Button("重试加载") { pageFailed = false }
+                } else {
+                    SonoLoadingSpinner(size: SonoDesktopTokens.IndicatorSize.sourceLoading,
+                                       tint: Color(nsColor: SonoGeneratedColors.loadingIcon), baseOpacity: 0.188)
+                }
+            }
+            .frame(maxWidth: .infinity)
+            .frame(height: 44)
+            .onScrollVisibilityChange(threshold: 0.25) { footerVisible = $0 }
+            .onDisappear { footerVisible = false; pageFailed = false }
+            .task(id: visible && footerVisible && !pageFailed ? visibleCount : nil) {
+                guard visible, footerVisible, !pageFailed else { return }
+                do {
+                    if !hasLocalPage { try await session.loadQueueSongs(ids) }
+                    try Task.checkCancellation()
+                    if visibleCount < session.upcoming.count {
+                        footerVisible = false
+                        visibleCount += Self.pageSize
+                    }
+                } catch {
+                    if !Task.isCancelled { pageFailed = true }
+                }
+            }
+        } else {
+            Color.clear.frame(height: 140)
+        }
+    }
+
     private var queueScrollbar: some View {
         QueueScrollbarGeometry(viewport: viewport) { metrics in
         GeometryReader { proxy in
@@ -302,40 +359,42 @@ struct QueueContent: View {
         guard session.queueEditingAllowed else { return }
         if draggingEntry == nil {
             input.cancel(); input.suppressClicks(); dragRowHeight = 72 * scale
-            draggingEntry = id; dragOriginal = session.upcoming.map(\.id); dragOrder = dragOriginal
+            let entries = session.upcoming
+            guard let index = entries.firstIndex(where: { $0.id == id }) else { return }
+            dragEntries = Array(entries); dragSourceIndex = index - entries.startIndex; dragTargetIndex = dragSourceIndex; draggingEntry = id
             dragFrame = frame; dragScrollStart = queueMetrics.offset; queueBrowsing = true; dragClock.start()
         }
-        guard draggingEntry == id, let original = dragOriginal.firstIndex(of: id) else { return }
-        dragTranslation = translation
+        guard draggingEntry == id else { return }
+        dragPosition.translation = translation
         let shift = translation.height + queueMetrics.offset - dragScrollStart
-        let minimum = dragOriginal.first == session.activeEntry ? 1 : 0
-        let target = max(minimum, min(dragOriginal.count - 1, original + Int(floor(shift / (72 * scale) + 0.5))))
-        var order = dragOriginal.filter { $0 != id }; order.insert(id, at: target)
-        if order != dragOrder {
-            input.performFeedback()
-            withAnimation(reduceMotion ? nil : .interactiveSpring(response:0.25,dampingFraction:0.86)) { dragOrder = order }
+        let minimum = dragEntries.first?.id == session.activeEntry ? 1 : 0
+        let target = max(minimum, min(min(visibleCount, dragEntries.count) - 1, dragSourceIndex + Int(floor(shift / (72 * scale) + 0.5))))
+        guard target != dragTargetIndex else { return }
+        input.performFeedback()
+        withAnimation(reduceMotion ? nil : .interactiveSpring(response:0.25,dampingFraction:0.86)) {
+            let entry = dragEntries.remove(at: dragTargetIndex)
+            dragEntries.insert(entry, at: target)
+            dragTargetIndex = target
         }
     }
     private func autoScrollQueue(dt: Double) {
         guard let id = draggingEntry, queueMetrics.viewport > 0 else { return }
-        let y = dragFrame.midY + dragTranslation.height
+        let y = dragFrame.midY + dragPosition.translation.height
         let speed = y < 48 ? -min(12, (48 - y) / 4) : y > queueMetrics.viewport - 48 ? min(12, (y - queueMetrics.viewport + 48) / 4) : 0
         if speed != 0 {
             queueScroll.scrollTo(y: min(max(0, queueMetrics.content - queueMetrics.viewport), max(0, queueMetrics.offset + speed * dt * 60)))
-            updateQueueDrag(id, translation: dragTranslation, frame: dragFrame, scale: dragRowHeight / 72)
+            updateQueueDrag(id, translation: dragPosition.translation, frame: dragFrame, scale: dragRowHeight / 72)
         }
     }
     private func finishQueueDrag(commit: Bool) {
         dragClock.stop()
         guard let id = draggingEntry else { return }
-        let index = dragOrder.firstIndex(of: id)
-        let before = index.flatMap { $0 + 1 < dragOrder.count ? dragOrder[$0 + 1] : nil }
-        let original = dragOriginal.firstIndex(of: id) ?? 0
-        let destination = commit ? (index ?? original) : original
+        let before = dragTargetIndex + 1 < dragEntries.count ? dragEntries[dragTargetIndex + 1].id : nil
+        let destination = commit ? dragTargetIndex : dragSourceIndex
         // Keep the released row at its exact visible position while the model reorders.
         landingEntry = id
-        landingY = dragTranslation.height + queueMetrics.offset - dragScrollStart - CGFloat(destination - original) * dragRowHeight
-        draggingEntry = nil; dragOrder = []; dragOriginal = []; dragTranslation = .zero
+        landingY = dragPosition.translation.height + queueMetrics.offset - dragScrollStart - CGFloat(destination - dragSourceIndex) * dragRowHeight
+        draggingEntry = nil; dragEntries = []; dragPosition.translation = .zero
         if commit { session.moveEntry(id, before: before) }
         input.suppressClicks()
         landingTask?.cancel()

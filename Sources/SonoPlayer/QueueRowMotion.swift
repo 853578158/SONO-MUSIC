@@ -23,14 +23,15 @@ struct QueueRowMotion {
     static let moreIconSize: CGFloat = 20
     static let leadingOverflow: CGFloat = 0
     static let chromeLeadingMargin: CGFloat = 8
-    static let chromeCornerRadius = SonoDesktopTokens.Radius.small
+    static let chromeCornerRadius = SonoDesktopTokens.Radius.large
     var distance: Double { cover + Self.rowInset }
     var edgeGap: Double { Self.rowInset }
     var deleteCapsuleFrame: CGRect {
         // Keep the same gap to the moving row, even while the capsule stretches.
         let leading = side > 0 ? Self.chromeLeadingMargin : 0
-        let capsuleWidth = min(max(0, width - leading), max(0, x * side - edgeGap))
-        return CGRect(x: side <= 0 ? width - capsuleWidth : leading, y: (rowHeight - cover) / 2,
+        let trailing = side <= 0 ? max(0, Self.chromeLeadingMargin + (SonoDesktopTokens.Component.control - cover) / 2) : 0
+        let capsuleWidth = min(max(0, width - leading - trailing), max(0, x * side - edgeGap))
+        return CGRect(x: side <= 0 ? width - trailing - capsuleWidth : leading, y: (rowHeight - cover) / 2,
                       width: capsuleWidth, height: cover)
     }
     var deletionThreshold: Double { width * 0.7 }
@@ -457,7 +458,6 @@ struct QueueDecorationSurface: NSViewRepresentable {
     let input: QueueInputCoordinator
     let divider: NSColor
     var selectionForeground: NSColor? = nil
-    var suppressedDividerID: UUID?
     func makeNSView(context: Context) -> QueueDecorationView {
         let view = QueueDecorationView(); view.input = input; input.decoration = view
         return view
@@ -465,7 +465,6 @@ struct QueueDecorationSurface: NSViewRepresentable {
     func updateNSView(_ view: QueueDecorationView, context: Context) {
         view.divider = divider
         view.accent = selectionForeground ?? theme.accent
-        view.suppressedDividerID = suppressedDividerID
         view.needsDisplay = true
     }
 }
@@ -481,7 +480,6 @@ final class QueueDecorationView: NSView {
     weak var input: QueueInputCoordinator?
     var divider = NSColor.separatorColor
     var accent = SonoTheme.pink.accent
-    var suppressedDividerID: UUID?
     private var link: CADisplayLink?
     private var lastGeometry: [ObjectIdentifier: RowDecoration] = [:]
     private var geometry: [ObjectIdentifier: RowDecoration] = [:]
@@ -519,18 +517,18 @@ final class QueueDecorationView: NSView {
             color.setFill()
             NSRect(x: rect.minX + 8, y: y - 0.5, width: max(0, rect.width - 16), height: 1).fill()
         }
-        for (row, rect) in rows where rect.intersects(bounds) {
-            if let suppressedDividerID, row.rowID == suppressedDividerID { continue }
+        for (_, rect) in rows where rect.intersects(bounds) {
             let hidden = active.contains { abs($0.1.minY - rect.maxY) < 1 || abs($0.1.maxY - rect.maxY) < 1 }
             if !hidden { line(rect, rect.maxY, divider) }
         }
         for (row, rect) in active where rect.intersects(bounds) {
             if row.menuOpen {
                 accent.setStroke()
-                // Keep the full 2pt stroke inside the row's outer boundary.
+                // Align the outer edges before insetting the centered stroke.
                 let width = SonoDesktopTokens.Border.selection
-                let radius = SonoDesktopTokens.Radius.small - width / 2
-                let path = NSBezierPath(roundedRect: rect.insetBy(dx: width / 2, dy: width / 2), xRadius: radius, yRadius: radius)
+                let radius = SonoDesktopTokens.Radius.large - width / 2
+                let outline = backingAlignedRect(rect, options: [.alignAllEdgesInward])
+                let path = NSBezierPath(roundedRect: outline.insetBy(dx: width / 2, dy: width / 2), xRadius: radius, yRadius: radius)
                 path.lineWidth = width; path.stroke()
             } else if let motion = row.driver?.motion {
                 let color = (motion.pinLineElapsed != nil ? SonoGeneratedColors.queuePin : SonoGeneratedColors.deleteLine).withAlphaComponent(motion.lineOpacity)

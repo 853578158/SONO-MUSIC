@@ -24,6 +24,18 @@ struct LyricTiming {
         return order[first..<end].filter { time < ends[$0] }.sorted()
     }
 
+    static let interludeDuration = 5.8
+
+    func menuBarLineIndex(at time: Double, lines: [LyricLine]) -> Int? {
+        let active = activeLineIndices(at: time)
+        if let index = active.first(where: { !lines[$0].background }) ?? active.first { return index }
+        let next = firstGreater(in: starts, than: time)
+        guard next > 0, next < starts.count else { return nil }
+        let lastEnd = prefixEnds[next - 1]
+        guard starts[next] - lastEnd < Self.interludeDuration else { return nil }
+        return order[..<next].last { ends[$0] == lastEnd }
+    }
+
     static func wordProgress(_ word: LyricWord, at time: Double) -> Double {
         guard word.end > word.start else { return time >= word.start ? 1 : 0 }
         return min(1, max(0, (time - word.start) / (word.end - word.start)))
