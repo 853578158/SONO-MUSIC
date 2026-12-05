@@ -1,14 +1,27 @@
+<div align="center">
+
 # SONO MUSIC
 
-A common music player / 一款普通的音乐播放器
+</div>
 
-<img width="2864" height="1784" alt="image" src="https://github.com/user-attachments/assets/d1a1bafa-12ce-48cf-a878-90b6ee9b0438" />
-<img width="2848" height="1768" alt="image" src="https://github.com/user-attachments/assets/841b4682-8b7c-4293-987c-30d28d7089c3" />
-<img width="2868" height="1788" alt="image" src="https://github.com/user-attachments/assets/22fa5314-8afa-4e99-8f44-4ffd48953901" />
+<div align="center">
+
+a common music player / 一款普通的音乐播放器
+
+</div>
+
+
+
+<img width="1920" height="1351" alt="5645655" src="https://github.com/user-attachments/assets/c541f63f-f916-42d8-ba9a-d0da73dbdbb7" />
+<img width="1920" height="1050" alt="Frame 427319675" src="https://github.com/user-attachments/assets/05066297-08c7-4f0e-bf9b-274426aadec7" />
+<img width="1920" height="1050" alt="image 417" src="https://github.com/user-attachments/assets/57a9e857-54b3-46e9-93be-8d0cdc7f8431" />
+<img width="1920" height="541" alt="Frame 427319676" src="https://github.com/user-attachments/assets/3d313776-b282-4c63-86cd-de3cd126cb24" />
+<img width="1920" height="1050" alt="image 410" src="https://github.com/user-attachments/assets/a6d66112-bdbd-411a-8225-a8cf6095ea4f" />
+<img width="1920" height="526" alt="Frame 427319677" src="https://github.com/user-attachments/assets/dcd1ce02-1598-4f60-9e71-0a8f76300f8d" />
 
 ## 项目简介
 
-SONO MUSIC 是一款 macOS 原生音乐播放器，SwiftUI + AppKit + AVFoundation 实现，无 Node.js、Electron 或 WebView。支持本地音频、网易云、QQ音乐。
+SONO MUSIC 是一款 macOS 原生音乐播放器。支持本地音频、网易云、QQ音乐。
 
 ## 快速下载
 
@@ -25,13 +38,13 @@ SONO MUSIC 是一款 macOS 原生音乐播放器，SwiftUI + AppKit + AVFoundati
 
 ## 安装方式
 
-1. 双击下载好的 `SONO-MUSIC-1.12.8-preview-arm64.dmg`。
+1. 双击下载好的程序。
 2. 将 **SONO MUSIC** 拖到「应用程序」文件夹，然后从访达打开它。
 3. 在播放器中选择本地音乐文件夹，即可浏览和播放。
 
 ### 首次打开时提示「无法验证开发者」
 
-1.12.8 预览版采用临时签名，未经 Apple 公证。如果出现此提示，请先确认安装包来自本仓库的发行页面，并用随附的 `SHA256SUMS.txt` 核对下载文件。确认信任后，可任选以下一种方式。
+预览版采用临时签名，未经 Apple 公证。如果出现此提示，请先确认安装包来自本仓库的发行页面，并用随附的 `SHA256SUMS.txt` 核对下载文件。确认信任后，可任选以下一种方式。
 
 #### 方式一 · 在终端中操作
 
@@ -57,26 +70,6 @@ xattr -d com.apple.quarantine "$HOME/Downloads/SONO MUSIC.app"
 
 如果 macOS 提示应用已损坏或含有恶意软件，请停止打开，并通过 Issues 反馈系统版本和提示原文。[提交反馈](https://github.com/853578158/SONO-MUSIC/issues) · [Apple 关于安全打开 Mac 应用的说明](https://support.apple.com/en-us/102445)
 
-## 从源码构建
-
-仓库内是完整的 Swift 源码。需要 macOS 26.0 或更新版本的系统，以及 Xcode 26 或 Command Line Tools 提供的 Swift 6.4 与 macOS 26.5 SDK。
-
-```sh
-git clone https://github.com/853578158/SONO-MUSIC.git
-cd SONO-MUSIC
-zsh scripts/build.sh
-open 'build/SONO MUSIC.app'
-```
-
-`zsh scripts/build.sh` 使用 Release 优化编译，产出临时签名的开发应用（不是安装包）。`zsh scripts/build.sh --sandbox` 生成独立标识的沙盒验收应用，与开发应用使用同一套生产源码、不同数据目录。`zsh scripts/test.sh` 运行核心校验。
-
-```
-Sources/SonoPlayer/   SwiftUI、AppKit 主实现与资源
-Tests/                单元校验与基准数据
-scripts/              构建、测试与诊断脚本
-```
-
-构建产物位于 `build/` 与 `.build/`，不进入版本库。
 
 ## 法律与免责声明
 
