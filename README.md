@@ -25,7 +25,7 @@ SONO MUSIC 是一款 macOS 原生音乐播放器。支持本地音频、网易�
 
 ## 快速下载
 
-**[下载 SONO MUSIC 1.12.8（22）预览版（DMG）](https://github.com/853578158/SONO-MUSIC/releases/download/v1.12.8-%2822%29/SONO-MUSIC-1.12.8-build22-preview-arm64.dmg)**
+**[下载 SONO MUSIC 1.12.8（23）预览版（DMG）](https://github.com/853578158/SONO-MUSIC/releases/download/v1.12.8-%2823%29/SONO-MUSIC-1.12.8-build23-preview-arm64.dmg)**
 
 适用于搭载 Apple 芯片（M 系列）、运行 macOS 26.0 或更新版本的 Mac。安装播放器只需下载 DMG。此预览版未经 Apple 公证。
 开发者可以获取其他版本见[发行列表](https://github.com/853578158/SONO-MUSIC/releases)。
