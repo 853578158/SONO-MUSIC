@@ -31,6 +31,7 @@ final class AudioHandle {
     let trial: Range<Double>?
     var qualityID: String?
     var isPreview = false
+    var isNeteaseCloud = false
     let access: FolderAccess?
     var observations: [NSKeyValueObservation] = []
     var notifications: [NSObjectProtocol] = []
@@ -138,6 +139,7 @@ final class PlaybackController: ObservableObject {
                 let handle = AudioHandle(track:track,access:access,sourceURL:url,trial:resolved?.trial)
                 handle.qualityID = resolved?.qualityID
                 handle.isPreview = resolved?.isPreview ?? false
+                handle.isNeteaseCloud = resolved?.isNeteaseCloud ?? false
                 self.warmed = handle; self.warmExpires = resolved?.expires
                 self.diagnosticHandles()
                 handle.player.currentItem?.preferredForwardBufferDuration = 3
@@ -164,13 +166,16 @@ final class PlaybackController: ObservableObject {
 
     private var qualitySwitch = false
 
+    var currentUsesNeteaseCloud: Bool { active?.isNeteaseCloud == true }
+
     func currentQualityDescription(_ platform: OnlinePlatform) -> String {
+        if currentUsesNeteaseCloud && platform == .netease { return "音质来自于云盘" }
         let title = platform.audioQualities.first { $0.id == active?.qualityID }?.title ?? "音质未知"
         return active?.isPreview == true ? title + " · 试听" : title
     }
 
     func switchQuality(resolve: @escaping @MainActor () async throws -> OnlineAudioSource) {
-        guard let current, active != nil else { return }
+        guard let current, active != nil, !currentUsesNeteaseCloud else { return }
         play(current, resolveSource: resolve, fresh: true, preservingPosition: true)
     }
 
@@ -241,6 +246,7 @@ final class PlaybackController: ObservableObject {
         let handle = AudioHandle(track: track, access: access, sourceURL: sourceURL, trial: source?.trial)
         handle.qualityID = source?.qualityID
         handle.isPreview = source?.isPreview ?? false
+        handle.isNeteaseCloud = source?.isNeteaseCloud ?? false
         observeCandidate(handle,track:track,token:token)
     }
     private func observeCandidate(_ handle: AudioHandle, track: LocalTrack, token: UInt64) {

@@ -47,7 +47,6 @@ struct SonoSettingsView: View {
     @ObservedObject private var updater = SonoUpdater.shared
     @State private var selected = SettingsSection.appearance
     @State private var query = ""
-    @State private var releaseHistoryOpen = false
 
     private var matches: [SettingsSection] {
         let term = query.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -91,7 +90,6 @@ struct SonoSettingsView: View {
         .background(Color(nsColor: SonoGeneratedColors.settingsSurface))
         .clipShape(RoundedRectangle(cornerRadius: SonoDesktopTokens.Radius.window))
         .overlay(RoundedRectangle(cornerRadius: SonoDesktopTokens.Radius.window).strokeBorder(Color(nsColor: SonoGeneratedColors.interfaceBorder), lineWidth: SonoDesktopTokens.Border.standard))
-        .sheet(isPresented: $releaseHistoryOpen) { SonoReleaseHistoryPanel() }
         .onAppear { if updater.hasUpdate { selected = .about } }
         .onChange(of: query) { _, _ in
             if !matches.contains(selected), let first = matches.first { selected = first }
@@ -175,20 +173,20 @@ struct SonoSettingsView: View {
                 }
             }
             .frame(maxWidth: .infinity)
-            SonoUpdateActions(updater: updater, openHistory: { releaseHistoryOpen = true })
+            SonoUpdateActions(updater: updater)
         case .albumCover:
             card("专辑封面") {
                 Picker("封面质量", selection: $highAlbumCover) {
                     Text("默认").tag(false)
                     Text("高清").tag(true)
                 }
-                description("高清封面会增加网络流量、图片解码和内存占用。仅在查看大图时加载。")
+                description("高清封面仅在查看大图时加载。开启第三方封面库后，会查找分辨率更高的同版封面。")
                 Divider()
                 Picker("封面来源", selection: $archiveAlbumCover) {
                     Text("同源").tag(false)
-                    Text("封面档案库").tag(true)
+                    Text("第三方封面库").tag(true)
                 }
-                description("封面档案库按专辑和艺人查询。缺图时也会在 Apple 音乐目录中按歌曲、歌手和版本补图。")
+                description("第三方封面库按专辑和艺人查询。缺图时会从第三方库中按歌曲、歌手和版本补图")
             }
             .onChange(of: highAlbumCover) { NotificationCenter.default.post(name: AlbumCoverPreferences.changed, object: nil) }
             .onChange(of: archiveAlbumCover) { NotificationCenter.default.post(name: AlbumCoverPreferences.changed, object: nil) }

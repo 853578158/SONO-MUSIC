@@ -5,32 +5,37 @@ struct SearchScopeInteraction: View {
     @Environment(\.sonoTheme) private var theme
     let selectedGlobal: Bool
     var allowsGlobalSearch = true
+    var expanded = true
+    var open: () -> Void = {}
     let select: (Bool) -> Void
     @State private var hoveredGlobal: Bool?
 
     var body: some View {
         HStack(spacing: SonoDesktopTokens.Spacing.s4) {
-            if allowsGlobalSearch {
-                scopeButton("全局搜索", icon: "magnifyingglass", global: true)
+            scopeButton(allowsGlobalSearch ? "全局搜索" : "歌单搜索",
+                        icon: allowsGlobalSearch || !expanded ? "magnifyingglass" : "text.page.badge.magnifyingglass",
+                        global: allowsGlobalSearch)
+            if expanded && allowsGlobalSearch {
+                scopeButton("歌单搜索", icon: "text.page.badge.magnifyingglass", global: false)
             }
-            scopeButton("歌单搜索", icon: "text.page.badge.magnifyingglass", global: false)
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("搜索范围")
     }
 
     private func scopeButton(_ title: String, icon: String, global: Bool) -> some View {
-        let selected = selectedGlobal == global
+        let selected = expanded && selectedGlobal == global
         let hovered = hoveredGlobal == global
         return Button {
-            select(global)
+            if expanded { select(global) } else { open() }
         } label: {
             Image(systemName: icon)
-                .font(.system(size: SonoDesktopTokens.SymbolSize.navigation, weight: SonoDesktopTokens.FontWeight.regular))
+                .font(.system(size: expanded ? SonoDesktopTokens.SymbolSize.navigation : SonoDesktopTokens.SymbolSize.control, weight: SonoDesktopTokens.FontWeight.regular))
+                .contentTransition(.symbolEffect(.replace))
                 .symbolRenderingMode(.monochrome)
-                .foregroundStyle(Color(nsColor: selected ? theme.foreground(onAccent: SonoGeneratedColors.scopeIcon) : SonoGeneratedColors.scopeIconMuted))
+                .foregroundStyle(Color(nsColor: !expanded ? SonoGeneratedColors.toolIcon : selected ? theme.foreground(onAccent: SonoGeneratedColors.scopeIcon) : SonoGeneratedColors.scopeIconMuted))
                 .sonoIconFrame(SonoDesktopTokens.IconFrame.s28).frame(width: 32, height: 32)
-                .background(selected ? Color(nsColor: theme.color(pink: SonoGeneratedColors.scopeSelection)) : hovered ? Color(nsColor: SonoGeneratedColors.scopeHover) : Color.clear, in: Circle())
+                .background(selected ? Color(nsColor: theme.color(pink: SonoGeneratedColors.scopeSelection)) : expanded && hovered ? Color(nsColor: SonoGeneratedColors.scopeHover) : Color.clear, in: Circle())
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -39,7 +44,8 @@ struct SearchScopeInteraction: View {
             if inside { hoveredGlobal = global }
             else if hoveredGlobal == global { hoveredGlobal = nil }
         }
-        .accessibilityLabel(title)
+        .help(expanded ? title : "展开搜索")
+        .accessibilityLabel(expanded ? title : "展开搜索")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
     }
 }

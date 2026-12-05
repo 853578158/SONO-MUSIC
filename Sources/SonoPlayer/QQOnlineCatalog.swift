@@ -259,21 +259,34 @@ struct QQOnlineCatalog: Sendable {
             ], cookie: cookie
         )
         let primary = streamSource(result, mid: mid, filenames: filenames, strict: qualities != nil)
-        if let primary, qualities == nil || !primary.isPreview { return primary }
+        if let primary, qualities == nil || (!primary.isPreview && primary.qualityID == candidates.first?.id) {
+            return primary
+        }
 
         // QQ's authenticated URL endpoint also serves account-authorized previews.
         let alternateNames = candidates.map { $0.id + mid + assetID + "." + $0.extensionName }
-        let alternate = try await QQLoginClient().request(
-            module: "music.vkey.GetVkey", method: "UrlGetVkey",
-            comm: ["ct": 24, "cv": 0, "format": "json", "uin": id, "authst": key, "tmeLoginType": loginType],
-            parameters: ["filename": alternateNames, "guid": UUID().uuidString.replacingOccurrences(of: "-", with: ""),
-                         "songmid": songIDs, "songtype": songTypes, "uin": id, "ctx": 0],
-            cookie: cookie
-        )
-        if let alternate = streamSource(alternate, mid: mid, filenames: alternateNames, strict: qualities != nil) {
-            return alternate
+        let alternate: OnlineJSON
+        do {
+            alternate = try await QQLoginClient().request(
+                module: "music.vkey.GetVkey", method: "UrlGetVkey",
+                comm: ["ct": 24, "cv": 0, "format": "json", "uin": id, "authst": key, "tmeLoginType": loginType],
+                parameters: ["filename": alternateNames, "guid": UUID().uuidString.replacingOccurrences(of: "-", with: ""),
+                             "songmid": songIDs, "songtype": songTypes, "uin": id, "ctx": 0],
+                cookie: cookie
+            )
+        } catch {
+            try Task.checkCancellation()
+            if let primary, !primary.isPreview { return primary }
+            throw error
         }
-        if let primary { return primary }
+        let alternative = streamSource(alternate, mid: mid, filenames: alternateNames, strict: qualities != nil)
+        let ranked = [primary, alternative].compactMap { $0 }.min { lhs, rhs in
+            if lhs.isPreview != rhs.isPreview { return !lhs.isPreview }
+            let left = candidates.firstIndex { $0.id == lhs.qualityID } ?? candidates.count
+            let right = candidates.firstIndex { $0.id == rhs.qualityID } ?? candidates.count
+            return left < right
+        }
+        if let ranked { return ranked }
 
         let codes = (result["midurlinfo"].array + alternate["midurlinfo"].array).map { $0["result"].string }
         NSLog("QQ playback returned no usable stream. Result codes: %@", codes.joined(separator: ","))
@@ -291,7 +304,8 @@ struct QQOnlineCatalog: Sendable {
         }.first ?? URL(string: "https://sjy6.stream.qqmusic.qq.com/")!
         let ordered = filenames.flatMap { filename in entries.filter { $0["filename"].string == filename } }
         let matches = strict ? ordered : ordered + entries.filter { $0["songmid"].string == mid }
-        var preview: OnlineAudioSource?
+        let prefixes = filenames.map { String($0.prefix(4)) }
+        var best: OnlineAudioSource?
         for entry in matches {
             let path = entry["purl"].string
             guard !path.isEmpty, let url = URL(string: path, relativeTo: base)?.absoluteURL,
@@ -299,10 +313,16 @@ struct QQOnlineCatalog: Sendable {
             let source = OnlineAudioSource(url: url, expires: Date().addingTimeInterval(300),
                                            qualityID: String(url.lastPathComponent.prefix(4)),
                                            isPreview: entry["pneed"].bool && entry["pneedbuy"].bool)
-            if !strict || !source.isPreview { return source }
-            if preview == nil { preview = source }
+            if !strict { return source }
+            guard let index = prefixes.firstIndex(where: { $0 == source.qualityID }) else { continue }
+            if let current = best {
+                if source.isPreview && !current.isPreview { continue }
+                let currentIndex = prefixes.firstIndex { $0 == current.qualityID } ?? prefixes.count
+                if source.isPreview == current.isPreview && currentIndex <= index { continue }
+            }
+            best = source
         }
-        return preview
+        return best
     }
 
     private func decodeTracks(_ value: OnlineJSON) throws -> [LocalTrack] {

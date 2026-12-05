@@ -49,7 +49,7 @@ final class MenuBarPlayback: NSObject {
 private final class MenuBarPlaybackView: NSView {
     private let session: PlayerSession
     private let openWindow: () -> Void
-    private let logo = SonoAssets.bitmap("sono-logo", pixels: 80)
+    private let logo = SonoAssets.image("sono-logo")
     var logoFrame: NSRect { NSRect(x: bounds.width - 23, y: (bounds.height - 20) / 2, width: 20, height: 20) }
     private let lyric = MenuBarLyricView()
     private let previous = NSButton()
@@ -59,11 +59,21 @@ private final class MenuBarPlaybackView: NSView {
     private var hoverArea: NSTrackingArea?
     private var timer: Timer?
     private var updates: AnyCancellable?
+    private var logoFocusUpdates: AnyCancellable?
 
     init(session: PlayerSession, openWindow: @escaping () -> Void) {
         self.session = session
         self.openWindow = openWindow
         super.init(frame: .zero)
+        let notifications = NotificationCenter.default
+        logoFocusUpdates = Publishers.MergeMany([
+            NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
+            NSWindow.didBecomeMainNotification, NSWindow.didResignMainNotification
+        ].map { notifications.publisher(for: $0) })
+        .sink { [weak self] _ in
+            guard let self else { return }
+            self.setNeedsDisplay(self.logoFrame)
+        }
         addSubview(lyric)
         configure(previous, "上一曲", "backward.end.fill", #selector(goBack))
         configure(play, "播放", "play.fill", #selector(togglePlayback))
@@ -102,7 +112,10 @@ private final class MenuBarPlaybackView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         if let logo, dirtyRect.intersects(logoFrame) {
-            NSGraphicsContext.current?.cgContext.draw(logo, in: logoFrame)
+            let frame = backingAlignedRect(logoFrame, options: .alignAllEdgesNearest)
+            let focused = NSApp.isActive && NSApp.mainWindow != nil
+            logo.draw(in: frame, from: .zero, operation: .sourceOver, fraction: focused ? 1 : 0.30, respectFlipped: true,
+                      hints: [.interpolation: NSImageInterpolation.high.rawValue])
         }
     }
 
@@ -211,6 +224,7 @@ private final class MenuBarPlaybackView: NSView {
     }
 
     func stop() {
+        logoFocusUpdates?.cancel()
         updates?.cancel()
         timer?.invalidate()
         timer = nil

@@ -441,6 +441,60 @@ actor LyricsArtworkWorker {
 }
 struct LyricsArtworkPrepared: @unchecked Sendable { let analysis:LyricsArtworkAnalysis; let result:ArtworkBitmap }
 
+/// Keeps the most recently displayed replacement covers ready for lyrics entry.
+@MainActor final class DisplayedLyricsCover {
+    static let shared = DisplayedLyricsCover()
+    private final class Entry {
+        let track: LocalTrack
+        let preferences: AlbumCoverPreferences
+        let bitmap: ArtworkBitmap
+        let isReplacement: Bool
+        var prepared: LyricsArtworkPrepared?
+        var task: Task<Void, Never>?
+        init(_ track: LocalTrack, _ preferences: AlbumCoverPreferences, _ bitmap: ArtworkBitmap, isReplacement: Bool) {
+            self.isReplacement = isReplacement
+            self.track = track
+            self.preferences = preferences
+            self.bitmap = bitmap
+        }
+    }
+    private var entries: [Entry] = []
+
+    func remember(_ bitmap: ArtworkBitmap, for track: LocalTrack, preferences: AlbumCoverPreferences, isReplacement: Bool = true) {
+        if let existing = entries.first(where: { $0.track.id == track.id && $0.preferences == preferences }),
+           existing.isReplacement != isReplacement ? existing.isReplacement : existing.bitmap.image.width >= bitmap.image.width { return }
+        entries.removeAll { entry in
+            guard entry.track.id == track.id else { return false }
+            entry.task?.cancel()
+            return true
+        }
+        if entries.count >= 3 { entries.removeFirst().task?.cancel() }
+        entries.append(Entry(track, preferences, bitmap, isReplacement: isReplacement))
+    }
+
+    func preparation(for track: LocalTrack?) -> Task<Void, Never>? {
+        guard let entry = entry(for: track), entry.prepared == nil else { return nil }
+        if let task = entry.task { return task }
+        let bitmap = entry.bitmap
+        entry.task = Task { [weak entry] in
+            let value = try? await LyricsArtworkWorker.shared.prepare(bitmap)
+            guard !Task.isCancelled else { return }
+            entry?.prepared = value
+        }
+        return entry.task
+    }
+
+    private func entry(for track: LocalTrack?) -> Entry? {
+        entries.first { $0.track.id == track?.id && $0.preferences == .current }
+    }
+    func replacement(for track: LocalTrack) -> CGImage? {
+        guard let entry = entry(for: track), entry.isReplacement else { return nil }
+        return entry.bitmap.image
+    }
+    func isReplacement(for track: LocalTrack?) -> Bool { entry(for: track)?.isReplacement == true }
+    func prepared(for track: LocalTrack?) -> LyricsArtworkPrepared? { entry(for: track)?.prepared }
+}
+
 /// Request ownership is independent of the lyrics page. Background requests use the
 /// artwork store's existing bounded, visible-first admission lane.
 @MainActor final class LyricsArtworkPreparation {
@@ -492,8 +546,9 @@ struct LyricsArtworkPrepared: @unchecked Sendable { let analysis:LyricsArtworkAn
         let version = url.isFileURL ? ((try? FileManager.default.attributesOfItem(atPath:url.path)).map { "\(($0[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0)-\(($0[.size] as? NSNumber)?.intValue ?? 0)" } ?? "") : ""
         return ArtworkResource.identity(url)+version
     }
-    @discardableResult func request(_ url:URL?, foreground:Bool = true, completion:@escaping (LyricsArtworkPrepared?) -> Void) -> UUID? {
-        let key = identity(url)
+    @discardableResult func request(_ url:URL?, foreground:Bool = true, allowPreview: Bool = true, completion:@escaping (LyricsArtworkPrepared?) -> Void) -> UUID? {
+        let resource = identity(url)
+        let key = allowPreview ? resource : "original:" + resource
         if let value = ready[key] {
             BrowseDiagnostics.shared.count("lyrics.coverPreparedCacheHits")
             LyricsPerformanceDiagnostics.shared.prepared(url, analysis:value.analysis)
@@ -517,7 +572,18 @@ struct LyricsArtworkPrepared: @unchecked Sendable { let analysis:LyricsArtworkAn
             guard let self, self.work[key]?.id == workID else { return }
             BrowseDiagnostics.shared.end("lyrics.coverOriginalRequestWall", requestStart)
             BrowseDiagnostics.shared.mark("lyrics.coverOriginalReady", fields:diagnosticFields.merging(["hasOriginal":String(bitmap != nil)]) { _, new in new })
-            let input = bitmap ?? SonoAssets.image("local-default")?.cgImage(forProposedRect:nil,context:nil,hints:nil).map { ArtworkBitmap($0) }
+            let input: ArtworkBitmap?
+            if let url {
+                let profile = NSApp?.keyWindow?.screen?.colorSpace.flatMap(ArtworkPresentation.init)
+                input = bitmap ?? (allowPreview ? (BrowseArtworkStore.shared.availablePreview(url, presentation: profile)
+                    ?? BrowseArtworkStore.shared.availablePreview(url, presentation: nil)) : nil)
+                guard input != nil else {
+                    self.finish(key, id: workID, value: nil)
+                    return
+                }
+            } else {
+                input = SonoAssets.image("local-default")?.cgImage(forProposedRect:nil,context:nil,hints:nil).map { ArtworkBitmap($0) }
+            }
             let start:() -> Void = { [weak self] in
                 guard let self, self.work[key]?.id == workID, self.work[key]?.task == nil else { return }
                 BrowseArtworkStore.shared.cancelForegroundIdle(self.work[key]?.idle)
@@ -602,12 +668,26 @@ struct LyricsArtworkPrepared: @unchecked Sendable { let analysis:LyricsArtworkAn
         alternate = nil
         showingAlternate = false
         loaded = false
-        load(track?.coverURL)
+        if let displayed = DisplayedLyricsCover.shared.prepared(for: track) {
+            generation = UUID()
+            LyricsArtworkPreparation.shared.cancel(request)
+            request = nil
+            showingAlternate = DisplayedLyricsCover.shared.isReplacement(for: track)
+            prepared = displayed
+            if !showingAlternate, let url = track?.coverURL { load(url) }
+        } else {
+            load(track?.coverURL)
+        }
         let preferences = AlbumCoverPreferences.current
         guard let track, track.online != nil, preferences.high || preferences.archive else { return }
         alternate = AlbumCoverRequest(item: .song(track), pixels: 1200, preferences: preferences, load: { url, receive in
-            LyricsArtworkPreparation.shared.request(url, completion: receive)
-        }, cancel: { LyricsArtworkPreparation.shared.cancel($0) }, receive: { [weak self] value in
+            LyricsArtworkPreparation.shared.request(url, allowPreview: false, completion: receive)
+        }, cancel: { LyricsArtworkPreparation.shared.cancel($0) },
+           quality: preferences.high && !AlbumCoverPreferences.lacksArtwork(.song(track)) ? { min($0.result.image.width, $0.result.image.height) } : nil,
+           baseline: { [weak self] in
+               guard let image = self?.result?.image else { return 0 }
+               return min(image.width, image.height)
+           }, receive: { [weak self] value in
             self?.showingAlternate = true
             self?.prepared = value
         })
@@ -622,8 +702,17 @@ struct LyricsArtworkPrepared: @unchecked Sendable { let analysis:LyricsArtworkAn
             preparation.cancel(request)
             let generation = generation
             request = preparation.request(url) { [weak self] value in
-                guard let self, self.generation == generation, !self.showingAlternate else { return }
-                self.prepared = value
+                guard let self, self.generation == generation else { return }
+                if self.showingAlternate, let current = self.result?.image {
+                    guard AlbumCoverPreferences.current.high, let candidate = value?.result.image,
+                          min(candidate.width, candidate.height) > min(current.width, current.height) else { return }
+                    self.showingAlternate = false
+                }
+                if value == nil, url != nil {
+                    if self.trackID == nil || self.prepared == nil { self.load(nil) }
+                } else {
+                    self.prepared = value
+                }
             }
         }
     }

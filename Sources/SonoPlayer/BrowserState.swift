@@ -35,6 +35,8 @@ final class BrowseTrackData {
 
 @MainActor
 final class MusicBrowser: ObservableObject {
+    let displayedCoverChanged = PassthroughSubject<String, Never>()
+    weak var artworkCanvas: BrowseCanvas?
     @Published var quickListQuery = ""
     @Published var carouselPositionBubbleVisible = false
     @Published var quickListOpen = false

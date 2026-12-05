@@ -20,8 +20,8 @@ enum LyricsLightPaletteStyle: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .artwork: "封面原色"
-        case .texture: "彩色律动"
+        case .artwork: "默认色彩"
+        case .texture: "色彩增强"
         }
     }
 }

@@ -6,7 +6,7 @@ struct AudioQuality: Identifiable {
     var membership = 0
     var extensionName = ""
 
-    static let automatic = AudioQuality(id: "default", title: "默认")
+    static let automatic = AudioQuality(id: "default", title: "默认最高")
 }
 
 extension OnlinePlatform {
@@ -42,11 +42,15 @@ struct AudioQualityControl: View {
     @ObservedObject var online: OnlineSession
     let platform: OnlinePlatform
     var compact = false
+    @State private var unavailableQualities: Set<String> = []
+    @State private var checkedTrack: OnlineTrackInfo?
 
     var body: some View {
         let key = online.qualityAccountKey(platform)
         let selection = online.preferredQuality(platform)
         let membership = online.qualityMembership
+        let track = compact ? session.audio.current?.online : nil
+        let unavailable = checkedTrack == track ? unavailableQualities : []
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(compact ? "选择音质" : platform.qualityTitle)
@@ -62,14 +66,19 @@ struct AudioQualityControl: View {
                                 }
                             }
                         } label: {
-                            let title = quality.title + (quality.membership > 0 && quality.membership > (membership ?? 0)
+                            let title = quality.title + (membership.map { quality.membership > $0 } == true
                                 ? (quality.membership == 2 ? " · 需高级会员" : " · 需会员") : "")
                             if selection.id == quality.id { Label(title, systemImage: "checkmark") }
                             else { Text(title) }
                         }
-                        .disabled(quality.membership > (membership ?? 0))
+                        .disabled(quality.membership > (membership ?? 0) || unavailable.contains(quality.id))
                     }
-                }.disabled(key == nil)
+                }
+                .menuStyle(.borderedButton)
+                .menuIndicator(.visible)
+                .fixedSize()
+                .disabled(key == nil)
+                .accessibilityLabel(compact ? "选择音质" : platform.qualityTitle + "音质")
             }
             if compact {
                 Text("当前：" + session.audio.currentQualityDescription(platform))
@@ -84,5 +93,20 @@ struct AudioQualityControl: View {
             }
         }
         .task(id: key) { await online.refreshQualityMembership(platform) }
+        .task(id: AvailabilityRequest(account: key, track: track)) {
+            checkedTrack = nil
+            unavailableQualities = []
+            guard let track, track.platform == platform, key != nil else { return }
+            let unavailable = await online.unavailableAudioQualities(for: track)
+            guard !Task.isCancelled, online.qualityAccountKey(platform) == key,
+                  session.audio.current?.online == track else { return }
+            unavailableQualities = unavailable
+            checkedTrack = track
+        }
+    }
+
+    private struct AvailabilityRequest: Equatable {
+        let account: String?
+        let track: OnlineTrackInfo?
     }
 }

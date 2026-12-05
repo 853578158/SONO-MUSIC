@@ -394,7 +394,6 @@ struct SonoUpdateContent: View {
 struct SonoUpdateActions: View {
     @ObservedObject var updater: SonoUpdater
     var inDialog = false
-    var openHistory: (() -> Void)?
     @Environment(\.sonoTheme) private var theme
 
     @State private var hoveringDownload = false
@@ -415,10 +414,6 @@ struct SonoUpdateActions: View {
             controls
         } else {
             VStack(alignment: .trailing, spacing: SonoDesktopTokens.Spacing.s8) {
-                if let openHistory {
-                    action("更新记录", perform: openHistory)
-                        .padding(.trailing, SonoDesktopTokens.Spacing.s12)
-                }
                 if updater.enabled {
                     HStack(spacing: SonoDesktopTokens.Spacing.s8) {
                         Text(rowTitle).lineLimit(1).help(rowTitle)
@@ -515,85 +510,5 @@ struct SonoUpdatePanel: View {
         .font(SonoTypography.font(size: SonoDesktopTokens.FontSize.body))
         .presentationCornerRadius(SonoDesktopTokens.Radius.window)
         .presentationBackground(Color(nsColor: SonoGeneratedColors.recommendationPanel))
-    }
-}
-
-struct SonoReleaseHistoryPanel: View {
-    private struct Entry: Decodable, Identifiable {
-        let version: String
-        let build: Int
-        let added: [String]?
-        let improved: [String]?
-        let fixed: [String]?
-        var id: Int { build }
-
-        enum CodingKeys: String, CodingKey {
-            case version, build
-            case added = "新增"
-            case improved = "优化"
-            case fixed = "修复"
-        }
-    }
-
-    @Environment(\.dismiss) private var dismiss
-    private let entries: [Entry] = {
-        guard let url = Bundle.main.url(forResource: "ReleaseHistory", withExtension: "json") else { return [] }
-        do {
-            let entries = try JSONDecoder().decode([Entry].self, from: Data(contentsOf: url))
-            return entries.sorted { $0.build > $1.build }
-        } catch {
-            NSLog("Sono release history: %@", error.localizedDescription)
-            return []
-        }
-    }()
-    private let currentBuild = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack {
-                Text("更新记录").font(SonoTypography.font(size: SonoDesktopTokens.FontSize.sectionTitle, weight: .bold))
-                Spacer()
-                Button { dismiss() } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: SonoDesktopTokens.SymbolSize.control))
-                        .frame(width: 32, height: 32)
-                }.buttonStyle(SonoPanelCloseStyle()).keyboardShortcut(.cancelAction).accessibilityLabel("关闭更新记录")
-            }.padding(SonoDesktopTokens.Spacing.s24)
-            Divider()
-            ScrollView {
-                VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s16) {
-                    if entries.isEmpty { Text("暂无更新记录").foregroundStyle(.secondary) }
-                    ForEach(entries) { entry in
-                        HStack {
-                            Text("\(entry.version) (\(entry.build))").fontWeight(.semibold)
-                            if String(entry.build) == currentBuild {
-                                Text("当前版本").foregroundStyle(.secondary)
-                            }
-                        }
-                        section("新增", lines: entry.added)
-                        section("优化", lines: entry.improved)
-                        section("修复", lines: entry.fixed)
-                        Divider()
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(SonoDesktopTokens.Spacing.s24)
-            }.frame(maxHeight: 400)
-        }
-        .frame(width: 560)
-        .font(SonoTypography.font(size: SonoDesktopTokens.FontSize.body))
-        .presentationCornerRadius(SonoDesktopTokens.Radius.window)
-        .presentationBackground(Color(nsColor: SonoGeneratedColors.recommendationPanel))
-    }
-
-    @ViewBuilder private func section(_ title: String, lines: [String]?) -> some View {
-        if let lines, !lines.isEmpty {
-            VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
-                Text(title).fontWeight(.medium)
-                ForEach(lines.indices, id: \.self) { index in
-                    Text("• \(lines[index])").textSelection(.enabled)
-                }
-            }
-        }
     }
 }

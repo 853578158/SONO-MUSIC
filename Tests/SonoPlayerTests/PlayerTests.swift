@@ -299,6 +299,7 @@ struct ValidationMain {
             if CommandLine.arguments.contains("--metadata-reading-tests") { try lyricsMetadataReadingTests(); return }
             if CommandLine.arguments.contains("--lyrics-cache-tests") { try await lyricsCacheOwnershipTests(); try await lyricsPreparationHandoffTests(); return }
             if CommandLine.arguments.contains("--online-insertion-prewarm-tests") { try await onlineInsertionRejectsLatePrewarm(); return }
+            if CommandLine.arguments.contains("--audio-quality-tests") { try await onlineAudioQualityTests(); return }
             if CommandLine.arguments.contains("--session-prewarm-tests") { try await sessionAutomaticPrewarmTests(); return }
             if CommandLine.arguments.contains("--prewarm-tests") { try await prewarmPromotionTests(); return }
             if CommandLine.arguments.contains("--lyrics-artwork-tests") { try await lyricsArtworkPreparationTests(); try await lyricsArtworkBlendTests(); return }

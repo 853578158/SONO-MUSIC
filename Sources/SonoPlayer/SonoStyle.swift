@@ -292,12 +292,11 @@ struct SonoSearchFocusRing: View {
     let focused: Bool
 
     var body: some View {
-        if focused {
-            Capsule().inset(by: -SonoDesktopTokens.Border.selection)
-                .strokeBorder(Color(nsColor: theme.color(pink: SonoGeneratedColors.searchFocusRing)), lineWidth: SonoDesktopTokens.Border.selection)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
-        }
+        Capsule().inset(by: -SonoDesktopTokens.Border.selection)
+            .strokeBorder(Color(nsColor: theme.color(pink: SonoGeneratedColors.searchFocusRing)), lineWidth: SonoDesktopTokens.Border.selection)
+            .opacity(focused ? 1 : 0)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
     }
 }
 

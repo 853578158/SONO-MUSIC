@@ -36,6 +36,7 @@ struct Cover: View {
 }
 
 private struct RotatingConsoleCover: View {
+    let browser: MusicBrowser
     let track: LocalTrack?
     let size: CGFloat
     @Environment(\.displayScale) private var displayScale
@@ -73,6 +74,12 @@ private struct RotatingConsoleCover: View {
         .onChange(of: track, initial: true) { refresh() }
         .onChange(of: visible) { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed)) { _ in refresh() }
+        .onReceive(SelectedSongCovers.shared.changed.filter { $0 == track?.id }.receive(on: RunLoop.main)) { _ in
+            if request == nil { refresh() }
+        }
+        .onReceive(browser.displayedCoverChanged.receive(on: RunLoop.main)) { id in
+            if visible, let track, track.id == id { _ = reuseDisplayedCover(for: track) }
+        }
         .onDisappear { reset() }
     }
 
@@ -87,15 +94,35 @@ private struct RotatingConsoleCover: View {
         replacement = nil
     }
 
+    private func reuseDisplayedCover(for track: LocalTrack) -> Bool {
+        guard let cover = browser.artworkCanvas?.displayedCover(for: track) else { return false }
+        request?.cancel()
+        request = nil
+        replacement = cover.image
+        return true
+    }
+
     private func refresh() {
         reset()
         let preferences = AlbumCoverPreferences.current
-        guard visible, preferences.archive, let track, track.online != nil else { return }
-        let pixels = Int(ceil(size * displayScale))
+        guard visible, let track else { return }
+        if reuseDisplayedCover(for: track) { return }
+        guard preferences.high || preferences.archive, track.online != nil else { return }
+        if let cached = DisplayedLyricsCover.shared.replacement(for: track) {
+            replacement = cached
+            return
+        }
+        // Compare full artwork before scaling the selected cover down to the disc.
+        let pixels = preferences.high ? 1200 : Int(ceil(size * displayScale))
         let store = BrowseArtworkStore.shared
         request = AlbumCoverRequest(item: .song(track), pixels: pixels, preferences: preferences,
             load: { url, receive in store.request(url, pixels: pixels, center: true, completion: receive) },
-            cancel: { store.cancel($0) }, receive: { replacement = $0.image })
+            cancel: { store.cancel($0) },
+            quality: preferences.high ? { min($0.image.width, $0.image.height) } : nil,
+            receive: { bitmap in
+                DisplayedLyricsCover.shared.remember(bitmap, for: track, preferences: preferences)
+                replacement = bitmap.image
+            })
     }
 }
 
@@ -506,6 +533,7 @@ struct SonoScene: View {
     @State private var collapsedPlaylistSections: Set<SourcePlaylistSection> = []
     @State private var collapsedLocalFolders: Set<UUID> = []
     @State private var lyricsBackgroundCanStart = false
+    @StateObject private var lyricsArtwork = LyricsArtworkModel()
     @State private var lyricsMounted = false
     @State private var lyricsAtTop = false
     @State private var lyricsSettled = false
@@ -514,7 +542,27 @@ struct SonoScene: View {
     private func presentLyrics(_ open: Bool) {
         let transition = UUID()
         lyricsTransition = transition
+        if open, let track = session.audio.current {
+            let covers = DisplayedLyricsCover.shared
+            if let cover = browser.artworkCanvas?.displayedCover(for: track) {
+                covers.remember(ArtworkBitmap(cover.image), for: track, preferences: .current, isReplacement: cover.isReplacement)
+            }
+            if let pending = covers.preparation(for: track) {
+                Task { @MainActor in
+                    await pending.value
+                    guard lyricsTransition == transition, session.lyricsOpen else { return }
+                    guard session.audio.current?.id == track.id else { presentLyrics(true); return }
+                    mountLyrics(open, transition: transition)
+                }
+                return
+            }
+        }
+        mountLyrics(open, transition: transition)
+    }
+
+    private func mountLyrics(_ open: Bool, transition: UUID) {
         if open {
+            lyricsArtwork.loadTrack(session.audio.current)
             collapseSearch()
             if !lyricsMounted { lyricsBackgroundCanStart = false }
             lyricsMounted = true
@@ -741,10 +789,10 @@ struct SonoScene: View {
                         LyricsPage(session:session,lyrics:session.lyrics,queueState:queueState,
                                    backgroundCanStart: lyricsBackgroundCanStart,
                                    controlsPinned:homeVolumeExpanded || homeVolumeDragging || progressDragging,
-                                   controls:{ visible in LyricsConsoleContent { ink in lyricsConsole(scale: 1, controlsVisible: visible, ink: ink) } },
+                                   controls:{ visible, moreActions in LyricsConsoleContent { ink in lyricsConsole(scale: 1, controlsVisible: visible, ink: ink, moreActions: moreActions) } },
                                    openAlbum: { track in session.closeLyrics(); openCatalog(track, album: true) },
                                    openArtist: { artist in session.closeLyrics(); openOnline(.artist(artist.id), artist.name) },
-                                   close:{ session.closeLyrics() })
+                                   close:{ session.closeLyrics() }, artwork: lyricsArtwork)
                             .modifier(LyricsEntranceOffset(progress: lyricsAtTop ? 1 : 0,
                                                             height: geometry.size.height,
                                                             transition: lyricsTransition) { transition in
@@ -1241,24 +1289,7 @@ struct SonoScene: View {
             } else {
                 searchBackButton
             }
-            Group {
-                if searchPresentation.expanded {
-                    searchField.frame(width: width)
-                        .transition(.offset(x: -12).combined(with: .opacity))
-                } else {
-                    Button {
-                        searchPresentation.expanded = true
-                        searchPresentation.focused = true
-                    } label: {
-                        Image(systemName: "magnifyingglass").font(.system(size: SonoDesktopTokens.SymbolSize.control)).sonoIconFrame(SonoDesktopTokens.IconFrame.s24)
-                            .frame(width: capsuleThickness, height: capsuleThickness).chromeSurface()
-                    }
-                    .buttonStyle(SonoQueueButtonStyle(normal: SonoGeneratedColors.toolIcon, light: colorScheme == .light))
-                    .help("展开搜索").accessibilityLabel("展开搜索")
-                    .onHover { inside in (inside ? NSCursor.pointingHand : NSCursor.arrow).set() }
-                    .transition(.opacity)
-                }
-            }
+            searchField(width: width)
             .frame(height: capsuleThickness, alignment: .topLeading)
             .overlay(alignment: .topLeading) {
                 Group {
@@ -1274,41 +1305,51 @@ struct SonoScene: View {
                 .offset(y: capsuleThickness + 8)
             }
         }
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: searchPresentation.expanded)
+        .animation(reduceMotion ? nil : .timingCurve(0.16, 1, 0.3, 1, duration: 0.36), value: searchPresentation.expanded)
     }
-    private var searchField: some View {
-        HStack(spacing: SonoDesktopTokens.Spacing.s12) {
-            SearchScopeInteraction(selectedGlobal: globalSearch, allowsGlobalSearch: !browser.quickListOpen, select: searchScope)
-            BrowseSearchField(text: searchValue, scope: globalSearch, placeholder: globalSearch ? "搜索曲库" : "搜索当前页", focused: searchPresentation.focused, caretRequest: searchPresentation.caretRequest,
-                focusChanged: { searchPresentation.focused = $0 }, move: { direction in
-                    guard globalSearch, !online.suggestions.isEmpty else { return false }
-                    searchPresentation.moveSuggestion(by: direction, count: online.suggestions.count)
-                    return true
-                }, submit: submitSearch, close: collapseSearch, edited: { value, composing in
-                    searchPresentation.draftDidChange()
-                    if globalSearch { online.suggest(value) }
-                    else { browser.editDraft(value, in: session.browseTracks) }
-                }, clicked: { value in
-                    guard globalSearch, searchPresentation.pendingCollection == nil, online.suggestions.isEmpty,
-                          !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-                    online.suggest(value)
-                })
-                .frame(height: 18)
-            if online.filtering || (globalSearch && online.loading && online.pendingKind?.key.hasPrefix("search/") == true) { SonoLoadingSpinner(size: SonoDesktopTokens.IndicatorSize.micro, lineWidth: 1, tint: Color(nsColor: SonoGeneratedColors.loadingIcon), baseOpacity: 0.25) }
-            if !searchValue.wrappedValue.isEmpty {
-                Button { browser.quickListQuery = ""; online.cancelFilter(); if !globalSearch { browser.clearSearch(in: session.browseTracks) }; searchValue.wrappedValue = ""; searchPresentation.focused = true } label: { Image(systemName: "xmark").font(.system(size: SonoDesktopTokens.SymbolSize.small)).sonoIconFrame(SonoDesktopTokens.IconFrame.s16).frame(width: SonoDesktopTokens.Component.control, height: SonoDesktopTokens.Component.control).contentShape(Circle()) }.buttonStyle(.plain).accessibilityLabel("清空搜索输入")
+    private func searchField(width: CGFloat) -> some View {
+        let expanded = searchPresentation.expanded
+        return HStack(spacing: SonoDesktopTokens.Spacing.s12) {
+            SearchScopeInteraction(selectedGlobal: globalSearch, allowsGlobalSearch: !browser.quickListOpen,
+                expanded: expanded, open: {
+                    searchPresentation.expanded = true
+                    searchPresentation.focused = true
+                }, select: searchScope)
+            if expanded {
+                BrowseSearchField(text: searchValue, scope: globalSearch, placeholder: globalSearch ? "搜索曲库" : "搜索当前页", focused: searchPresentation.focused, caretRequest: searchPresentation.caretRequest,
+                    focusChanged: { searchPresentation.focused = $0 }, move: { direction in
+                        guard globalSearch, !online.suggestions.isEmpty else { return false }
+                        searchPresentation.moveSuggestion(by: direction, count: online.suggestions.count)
+                        return true
+                    }, submit: submitSearch, close: collapseSearch, edited: { value, composing in
+                        searchPresentation.draftDidChange()
+                        if globalSearch { online.suggest(value) }
+                        else { browser.editDraft(value, in: session.browseTracks) }
+                    }, clicked: { value in
+                        guard globalSearch, searchPresentation.pendingCollection == nil, online.suggestions.isEmpty,
+                              !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
+                        online.suggest(value)
+                    })
+                    .frame(height: 18)
+                if online.filtering || (globalSearch && online.loading && online.pendingKind?.key.hasPrefix("search/") == true) { SonoLoadingSpinner(size: SonoDesktopTokens.IndicatorSize.micro, lineWidth: 1, tint: Color(nsColor: SonoGeneratedColors.loadingIcon), baseOpacity: 0.25) }
+                if !searchValue.wrappedValue.isEmpty {
+                    Button { browser.quickListQuery = ""; online.cancelFilter(); if !globalSearch { browser.clearSearch(in: session.browseTracks) }; searchValue.wrappedValue = ""; searchPresentation.focused = true } label: { Image(systemName: "xmark").font(.system(size: SonoDesktopTokens.SymbolSize.small)).sonoIconFrame(SonoDesktopTokens.IconFrame.s16).frame(width: SonoDesktopTokens.Component.control, height: SonoDesktopTokens.Component.control).contentShape(Circle()) }.buttonStyle(.plain).accessibilityLabel("清空搜索输入")
+                }
             }
-        }.padding(.horizontal, SonoDesktopTokens.Spacing.s2).frame(height: capsuleThickness)
+        }
+        .padding(.horizontal, expanded ? SonoDesktopTokens.Spacing.s2 : (capsuleThickness - 32) / 2)
+        .frame(width: expanded ? width : capsuleThickness, height: capsuleThickness, alignment: .leading)
+        .clipShape(Capsule())
             .glass(radius: capsuleThickness / 2)
             .background {
-                Capsule().fill(Color(nsColor: SonoGeneratedColors.searchFieldFill))
+                Capsule().fill(Color(nsColor: SonoGeneratedColors.searchFieldFill)).opacity(expanded ? 1 : 0)
                     .environment(\.colorScheme, colorScheme == .light ? .dark : .light)
                     .allowsHitTesting(false)
             }
             .overlay { SonoSearchFocusRing(focused: searchPresentation.focused) }
             .background {
-                SearchClickRegion {
-                    if !searchSuggestionsOpen { collapseSearch() }
+                if expanded {
+                    SearchClickRegion { if !searchSuggestionsOpen { collapseSearch() } }
                 }
             }
     }
@@ -1548,7 +1589,7 @@ struct SonoScene: View {
                 Button {
                     session.closeLyrics(); session.locatePlaying()
                 } label: {
-                    RotatingConsoleCover(track: track, size: SonoDesktopTokens.Cover.console * scale,
+                    RotatingConsoleCover(browser: browser, track: track, size: SonoDesktopTokens.Cover.console * scale,
                                          playing: session.audio.isPlaying && !loading)
                     .frame(width: SonoDesktopTokens.Cover.console * scale, height: SonoDesktopTokens.Cover.console * scale).clipShape(Circle())
                     .contentShape(Circle())
@@ -1616,7 +1657,7 @@ struct SonoScene: View {
         }
     }
 
-    private func lyricsConsole(scale: CGFloat, controlsVisible: Bool, ink: LyricsInk) -> some View {
+    private func lyricsConsole(scale: CGFloat, controlsVisible: Bool, ink: LyricsInk, moreActions: Binding<Bool>) -> some View {
         GeometryReader { geometry in
             let iconScale: CGFloat = 1
             let details = session.displayedTrack != nil
@@ -1683,21 +1724,38 @@ struct SonoScene: View {
                             }.buttonStyle(ConsoleControlStyle(ordinary: false, selected: session.queueOpen)).accessibilityLabel("播放队列")
                         }
 
-                        Menu {
-                            if let track = session.audio.current {
-                                SongInfoMenu(track: track, feedback: consoleFeedback(for: track), openAlbum: {
-                                    session.closeLyrics(); openCatalog(track, album: true)
-                                }, openArtist: { artist in
-                                    session.closeLyrics(); openOnline(.artist(artist.id), artist.name)
-                                })
-                            }
-                        } label: {
+                        Button { moreActions.wrappedValue.toggle() } label: {
                             Image(systemName: "ellipsis").font(.system(size: SonoDesktopTokens.SymbolSize.control, weight: SonoDesktopTokens.FontWeight.medium))
                                 .foregroundStyle(Color(nsColor: ink.primary))
                                 .frame(width: 32, height: 32).contentShape(Rectangle())
-                        }.menuStyle(.borderlessButton).menuIndicator(.hidden).frame(width: 32, height: 32)
+                        }.buttonStyle(ConsoleControlStyle(ordinary: false, selected: moreActions.wrappedValue)).frame(width: 32, height: 32)
                             .tint(Color(nsColor: ink.primary))
                             .disabled(playDisabled).help("更多歌曲操作").accessibilityLabel("更多歌曲操作")
+                            .popover(isPresented: moreActions, arrowEdge: .top) {
+                                if let track = session.audio.current {
+                                    let feedback = consoleFeedback(for: track).map { action in
+                                        SongAction(title: action.title, enabled: action.enabled) {
+                                            moreActions.wrappedValue = false
+                                            action.perform()
+                                        }
+                                    }
+                                    VStack(alignment: .leading, spacing: SonoDesktopTokens.Spacing.s8) {
+                                        SongInfoMenu(track: track, feedback: feedback, openAlbum: {
+                                            moreActions.wrappedValue = false
+                                            session.closeLyrics()
+                                            openCatalog(track, album: true)
+                                        }, openArtist: { artist in
+                                            moreActions.wrappedValue = false
+                                            session.closeLyrics()
+                                            openOnline(.artist(artist.id), artist.name)
+                                        })
+                                    }
+                                    .buttonStyle(.borderless)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(SonoDesktopTokens.Spacing.s12)
+                                    .frame(width: 150)
+                                }
+                            }
 
                     }.overlay(alignment: .leading) {
                         consoleVolumeOverlay(scale: iconScale, docked: true, ink: ink)

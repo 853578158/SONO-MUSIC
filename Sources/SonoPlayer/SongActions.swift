@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import CoreText
 
 enum SongActionKind { case favorite, addToPlaylist }
 
@@ -231,25 +232,54 @@ struct SongInfoMenu: View {
     }
 
     var body: some View {
-        Text(track.title)
+        SongInfoMenuRow(title: track.title)
         Divider()
         if artists.isEmpty {
-            Text("歌手：" + (track.artist.isEmpty ? "未知歌手" : track.artist))
+            SongInfoMenuRow(title: "歌手：" + (track.artist.isEmpty ? "未知歌手" : track.artist))
         } else {
             ForEach(artists) { artist in
-                Button("查看歌手：" + artist.name) { openArtist(artist) }
+                SongInfoMenuRow(title: "查看歌手：" + artist.name) { openArtist(artist) }
             }
         }
         if let info = track.online, !info.albumID.isEmpty {
-            Button("查看专辑：" + (track.album.isEmpty ? "未知专辑" : track.album), action: openAlbum)
+            SongInfoMenuRow(title: "查看专辑：" + (track.album.isEmpty ? "未知专辑" : track.album), action: openAlbum)
         } else {
-            Text("专辑：" + (track.album.isEmpty ? "未知专辑" : track.album))
+            SongInfoMenuRow(title: "专辑：" + (track.album.isEmpty ? "未知专辑" : track.album))
         }
         if let feedback {
             Divider()
-            Button(action: feedback.perform) {
-                Label(feedback.title, systemImage: "heart.slash")
-            }.disabled(!feedback.enabled)
+            SongInfoMenuRow(title: feedback.title, icon: "heart.slash",
+                            enabled: feedback.enabled, action: feedback.perform)
         }
+    }
+}
+
+private struct SongInfoMenuRow: View {
+    let title: String
+    var icon: String? = nil
+    var enabled = true
+    var action: (() -> Void)? = nil
+    @State private var hovering = false
+
+    var body: some View {
+        let size = SonoDesktopTokens.FontSize.body
+        let weight = SonoDesktopTokens.FontWeight.regular
+        let font = SonoTypography.native(size: size, weight: weight)
+        HStack(spacing: SonoDesktopTokens.Spacing.s4) {
+            if let icon { Image(systemName: icon).font(.system(size: size)).accessibilityHidden(true) }
+            ConsoleReadingText(text: title, size: size, weight: weight, color: SonoGeneratedColors.primaryText,
+                               action: enabled ? action : nil, fillsWidth: true)
+                .frame(height: ceil(CTFontGetAscent(font) + CTFontGetDescent(font)))
+        }
+        .padding(.horizontal, SonoDesktopTokens.Spacing.s4)
+        .padding(.vertical, SonoDesktopTokens.Spacing.s4)
+        .background {
+            RoundedRectangle(cornerRadius: SonoDesktopTokens.Radius.small)
+                .fill(hovering && enabled ? Color(nsColor: SonoGeneratedColors.settingsControlHover) : .clear)
+        }
+        .contentShape(Rectangle())
+        .onHover { hovering = $0 }
+        .opacity(enabled ? 1 : 0.45)
+        .disabled(!enabled)
     }
 }

@@ -4,6 +4,7 @@ struct QQCatalogSong: Sendable {
     let mid: String
     let numericID: String?
     let mediaMID: String?
+    let missingQualityIDs: Set<String>
     let title: String
     let artists: [OnlineArtist]
     let album: String
@@ -19,7 +20,11 @@ struct QQCatalogSong: Sendable {
         }), !title.isEmpty else { return nil }
 
         self.mid = mid
-        let media = row["file"]["media_mid"].string
+        let file = row["file"]
+        let sizes = ["C400": "size_96aac", "M500": "size_128mp3", "M800": "size_320mp3",
+                     "F000": "size_flac", "RS01": "size_hires"]
+        missingQualityIDs = Set(sizes.compactMap { id, field in file[field].string == "0" ? id : nil })
+        let media = file["media_mid"].string
         mediaMID = media.isEmpty ? nil : media
         self.title = title
         let id = row["id"].isNull ? row["songid"].string : row["id"].string
@@ -45,7 +50,8 @@ struct QQCatalogSong: Sendable {
             online: OnlineTrackInfo(
                 songID: mid, albumID: albumMID, artistID: artists.first?.id ?? "",
                 artists: artists, storedPlatform: .qq, numericSongID: numericID, mediaMID: mediaMID,
-                qqRequiresMembershipForFullPlayback: requiresMembershipForFullPlayback
+                qqRequiresMembershipForFullPlayback: requiresMembershipForFullPlayback,
+                qqMissingQualityIDs: missingQualityIDs
             )
         )
     }

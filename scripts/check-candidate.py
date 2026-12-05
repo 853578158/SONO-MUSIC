@@ -18,7 +18,6 @@ required = {
     contents / "MacOS/SonoPlayer",
     contents / "_CodeSignature/CodeResources",
     resources / "AppIcon.icns",
-    resources / "ReleaseHistory.json",
     resources / "UpdateRecovery.txt",
     resources / "THIRD_PARTY_NOTICES.txt",
     resources / "Licenses/NeteaseCloudMusicApi-MIT.txt",

@@ -36,6 +36,26 @@ import ImageIO
     try check(LyricsArtworkBorderDetector.validationNarrowWhiteLeftPadding(in: thinWhiteImage) == 2)
     try check(LyricsArtworkBorderDetector.contentRect(in: thinWhiteImage) == expectedCrop)
     let dir = try temporaryDirectory(), url = dir.appendingPathComponent("prepared-cover.png")
+    let track = LocalTrack(id: "replacement-entry", folderID: UUID(), url: url, title: "Replacement",
+                           artist: "", album: "", duration: 0, coverURL: nil, playable: true)
+    let handoff = DisplayedLyricsCover.shared
+    handoff.remember(ArtworkBitmap(image()), for: track, preferences: .current)
+    try check(handoff.prepared(for: track) == nil)
+    let playbackCopy = LocalTrack(id: track.id, folderID: track.folderID, url: track.url,
+                                  title: track.title, artist: track.artist, album: track.album,
+                                  duration: 0, coverURL: url, playable: true)
+    await handoff.preparation(for: playbackCopy)?.value
+    try check(handoff.preparation(for: track) == nil)
+    let lyrics = LyricsArtworkModel()
+    lyrics.loadTrack(playbackCopy)
+    try check(lyrics.result != nil && lyrics.result === handoff.prepared(for: track)?.result)
+    try check(lyrics.analysis != nil)
+    lyrics.stop()
+    let unavailable = dir.appendingPathComponent("unavailable-cover.png")
+    let failedCandidate: LyricsArtworkPrepared? = await withCheckedContinuation { continuation in
+        _ = LyricsArtworkPreparation.shared.request(unavailable) { continuation.resume(returning: $0) }
+    }
+    try check(failedCandidate == nil)
     let output = CGImageDestinationCreateWithURL(url as CFURL,"public.png" as CFString,1,nil)!
     CGImageDestinationAddImage(output,image(),nil); try check(CGImageDestinationFinalize(output))
     let store = BrowseArtworkStore()

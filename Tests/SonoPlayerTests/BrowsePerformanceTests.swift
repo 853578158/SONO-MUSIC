@@ -724,9 +724,8 @@ func searchArtworkWaitsForDisplayableImage() async throws {
         FrontierArtworkProtocol.reset(data: bytes as Data)
         let config = URLSessionConfiguration.ephemeral; config.protocolClasses = [FrontierArtworkProtocol.self]; config.urlCache = nil
         let session = URLSession(configuration: config); defer { session.invalidateAndCancel() }
-        let store = BrowseArtworkStore(session: session), browser = MusicBrowser(), saved = browser.layout
-        browser.setLayout(.wall); defer { browser.setLayout(saved) }
-        browser.switchSource("search/controlled-\(reduced)", intent: .root)
+        let store = BrowseArtworkStore(session: session), browser = MusicBrowser()
+        browser.switchSource("search/songs/controlled-\(reduced)", intent: .root)
         let track = LocalTrack(id: "search-cover", folderID: UUID(), url: URL(fileURLWithPath: "/song.wav"), title: "Search", artist: "Artist", album: "", duration: 0, coverURL: URL(string: "https://frontier.test/search-\(reduced)")!, playable: true)
         let scene = BrowseCanvas(frame: CGRect(x: 0, y: 0, width: 1024, height: 720), artworkStore: store)
         let window = NSWindow(contentRect: scene.bounds, styleMask: [.titled], backing: .buffered, defer: false)
@@ -735,17 +734,24 @@ func searchArtworkWaitsForDisplayableImage() async throws {
         scene.configure(tracks: [track], browser: browser, reduceMotion: reduced, play: { _ in })
         try await waitUntil { !FrontierArtworkProtocol.paths.isEmpty }
         let pending = scene.validationSnapshot()
-        try check(pending.images.isEmpty && pending.hidden[track.id] == true)
+        try check(pending.layout == .carousel)
+        try check(pending.images[track.id] == nil && pending.loadedPixels[track.id] == 0)
+        try check(scene.validationCarouselPlaceholderIDs.contains(track.id))
         try FrontierArtworkProtocol.complete(track.coverURL!.path)
         try await waitUntil { scene.validationSnapshot().loadedPixels[track.id, default: 0] > 0 && scene.validationSnapshot().hidden[track.id] == false }
+        try check(!scene.validationCarouselPlaceholderIDs.contains(track.id))
+        try await waitUntil { !scene.validationSnapshot().transitioning }
         let image = scene.validationSnapshot().images[track.id]
         scene.configure(tracks: [track], browser: browser, reduceMotion: reduced, play: { _ in })
         try check(scene.validationSnapshot().images[track.id] == image)
 
         let missing = LocalTrack(id: "missing", folderID: track.folderID, url: track.url, title: track.title, artist: track.artist, album: "", duration: 0, coverURL: nil, playable: true)
-        browser.switchSource("search/missing-\(reduced)", intent: .root)
+        browser.switchSource("search/songs/missing-\(reduced)", intent: .root)
         scene.configure(tracks: [missing], browser: browser, reduceMotion: reduced, play: { _ in })
-        try await waitUntil { scene.validationSnapshot().hidden[missing.id] == false }
+        try await waitUntil {
+            let snapshot = scene.validationSnapshot()
+            return snapshot.hidden[missing.id] == false && !snapshot.transitioning
+        }
         let fallback = scene.validationSnapshot()
         let pixels = fallback.requestedPixels[missing.id]!
         try check(fallback.images[missing.id] == ObjectIdentifier(SonoAssets.bitmap("local-default", pixels: pixels)!))
@@ -753,12 +759,15 @@ func searchArtworkWaitsForDisplayableImage() async throws {
 
         FrontierArtworkProtocol.reset(data: Data("invalid image".utf8))
         let broken = LocalTrack(id: "broken", folderID: track.folderID, url: track.url, title: track.title, artist: track.artist, album: "", duration: 0, coverURL: URL(string: "https://frontier.test/broken-\(reduced)")!, playable: true)
-        browser.switchSource("search/broken-\(reduced)", intent: .root)
+        browser.switchSource("search/songs/broken-\(reduced)", intent: .root)
         scene.configure(tracks: [broken], browser: browser, reduceMotion: reduced, play: { _ in })
         try await waitUntil { !FrontierArtworkProtocol.paths.isEmpty }
-        try check(scene.validationSnapshot().hidden[broken.id] == true)
+        try check(scene.validationSnapshot().images[broken.id] == nil)
         try FrontierArtworkProtocol.complete(broken.coverURL!.path)
-        try await waitUntil { scene.validationSnapshot().hidden[broken.id] == false }
+        try await waitUntil {
+            let snapshot = scene.validationSnapshot()
+            return snapshot.images[broken.id] != nil && snapshot.hidden[broken.id] == false
+        }
         let failed = scene.validationSnapshot()
         try check(failed.images[broken.id] == ObjectIdentifier(SonoAssets.bitmap("local-default", pixels: failed.requestedPixels[broken.id]!)!))
         try check(failed.loadedPixels[broken.id] == 0)
@@ -1750,6 +1759,7 @@ func carouselPaginationUnfoldsOnlyNewCovers() async throws {
     window.isReleasedWhenClosed = false; window.contentView = scene; window.makeKeyAndOrderFront(nil)
     defer { scene.dispose(); window.close() }
     scene.configure(tracks: Array(tracks.prefix(6)), browser: browser, reduceMotion: false, play: { _ in })
+    try await waitUntil { !scene.validationSnapshot().transitioning }
     scene.configure(tracks: tracks, browser: browser, reduceMotion: false, play: { _ in })
     try check(scene.validationCarouselOrdinal == 5)
     try check(!scene.validationPaginationRevealIDs.contains("append-5"))

@@ -76,6 +76,49 @@ private func mockClient(_ replies: [OnlineReply]) -> NeteaseClient {
 private func songJSON(_ id: Int) -> String { "{\"id\":\(id),\"name\":\"Song \(id)\",\"ar\":[{\"id\":20,\"name\":\"Artist\"}],\"al\":{\"id\":30,\"name\":\"Album\",\"picUrl\":\"https://p1.music.126.net/test.jpg\"},\"dt\":10000}" }
 
 @MainActor
+func onlineAudioQualityTests() async throws {
+    let details = #"{"code":200,"data":{"songId":1329840961,"hr":null,"je":{"sr":96000}}}"#
+    let membership = #"{"code":200,"data":{"redplus":{"expireTime":4102444800000}}}"#
+    let fallback = #"{"code":200,"data":[{"code":200,"url":"https://example.com/lossless.flac","level":"lossless"}]}"#
+    let preview = #"{"code":200,"data":[{"code":200,"url":"https://example.com/sky.flac","level":"sky","freeTrialInfo":{"start":0,"end":30}}]}"#
+    let higher = #"{"code":200,"data":[{"code":200,"url":"https://example.com/effect.flac","level":"jyeffect"}]}"#
+    let client = mockClient([.init(body: details), .init(body: membership), .init(body: fallback),
+                             .init(body: preview), .init(body: higher)])
+    OnlineMockProtocol.state.lock.withLock { OnlineMockProtocol.state.styleKeyEnabled = true }
+    let model = OnlineSession(client: client, cache: OnlineCache(root: try temporaryDirectory()))
+    defer { model.shutdown() }
+    model.validationAccount(.init(id: UUID().uuidString, name: "Quality test"),
+                            playlists: [], verifiedCookie: "MUSIC_U=fixture")
+    let track = OnlineTrackInfo(songID: "1329840961", albumID: "", artistID: "", isNeteaseCloud: false)
+    let unavailable = await model.unavailableAudioQualities(for: track)
+    try check(unavailable == ["hires"])
+    try check(model.preferredQuality(.netease).title == "默认最高")
+    let source = try await model.resolveSource(track)
+    try check(source.qualityID == "jyeffect" && !source.isPreview)
+    let qq = try OnlineJSON(data: Data(#"{"mid":"abc","name":"Track","file":{"size_flac":0,"size_320mp3":100}}"#.utf8))
+    try check(QQCatalogSong(qq)?.track.online?.qqMissingQualityIDs == ["F000"])
+    let cloudDetail = #"{"code":200,"songs":[{"id":2090386468,"t":0}],"privileges":[{"id":2090386468,"st":-200}]}"#
+    let cloudEntry = #"{"code":200,"data":[{"songId":2090386468}]}"#
+    let cloudClient = mockClient([.init(body: cloudDetail), .init(body: cloudEntry), .init(body: fallback)])
+    OnlineMockProtocol.state.lock.withLock { OnlineMockProtocol.state.styleKeyEnabled = true }
+    let cloudModel = OnlineSession(client: cloudClient, cache: OnlineCache(root: try temporaryDirectory()))
+    defer { cloudModel.shutdown() }
+    cloudModel.validationAccount(.init(id: UUID().uuidString, name: "Cloud test"),
+                                 playlists: [], verifiedCookie: "MUSIC_U=fixture")
+    let restoredTrack = OnlineTrackInfo(songID: "2090386468", albumID: "", artistID: "")
+    let cloudSource = try await cloudModel.resolveSource(restoredTrack)
+    try check(cloudSource.isNeteaseCloud)
+    let paths = OnlineMockProtocol.state.lock.withLock { OnlineMockProtocol.state.paths }
+    try check(paths.filter { $0.contains("player/url") }.count == 1)
+    try check(!paths.contains { $0.contains("vip/info") })
+    for type in [1, 2] {
+        let cloud = try OnlineJSON(data: Data("{\"id\":42,\"t\":\(type)}".utf8))
+        try check(OnlineSong(cloud).track.online?.isNeteaseCloud == true)
+    }
+    print("PASS audio quality availability, default ranking and full-track preference")
+}
+
+@MainActor
 func chorusMetadataTests() async throws {
     let body = #"{"code":200,"chorus":[{"id":186016,"startTime":84498,"endTime":142301},{"id":999,"startTime":1000,"endTime":2000},{"id":186016,"startTime":5000,"endTime":4000},{"id":186016,"startTime":-1,"endTime":2000}]}"#
     let client = mockClient([OnlineReply(body: body)])

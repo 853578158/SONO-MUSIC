@@ -36,7 +36,7 @@ import MetalKit
     init(pipelines: Pipelines) { self.pipelines = pipelines }
 
     func encode(_ command: MTLCommandBuffer, artwork: Artwork, style: LyricsTextureStyle,
-                size: SIMD2<Int>, elapsed: Float, reduced: Bool, dynamic: Bool = true, canFade: Bool = true,
+                size: SIMD2<Int>, elapsed: Float, reduced: Bool, dynamic: Bool = true, canFade: Bool = true, showInitialArtwork: Bool = false,
                 uniforms: inout LyricsMetalBackground.Renderer.Uniforms,
                 output: MTLRenderPassDescriptor) -> Bool {
         let input = artwork.texture
@@ -66,7 +66,7 @@ import MetalKit
             current = input
             oldAngles = angles
             angles *= SIMD4(1,1,-1,-1)
-            fade = 0
+            fade = previous == nil && showInitialArtwork ? 1 : 0
             filtersReady = false
         }
 

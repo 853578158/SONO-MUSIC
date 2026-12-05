@@ -27,6 +27,7 @@ struct OnlineAudioSource {
     var trial: Range<Double>? = nil
     var qualityID: String? = nil
     var isPreview = false
+    var isNeteaseCloud = false
 }
 
 enum OnlineError: LocalizedError {
@@ -80,8 +81,19 @@ struct OnlineSong: Identifiable, Sendable {
     let albumID: String; let artistID: String; let cover: URL?
     let artists: [OnlineArtist]
     let privilege: OnlineJSON
+    let isNeteaseCloud: Bool?
+
     init(_ json: OnlineJSON) {
         privilege = json["privilege"]
+        if case .object(let cloud) = json["pc"], !cloud.isEmpty {
+            isNeteaseCloud = true
+        } else {
+            switch json["t"].string {
+            case "1", "2": isNeteaseCloud = true
+            case "0": isNeteaseCloud = privilege["st"].int < 0 ? nil : false
+            default: isNeteaseCloud = nil
+            }
+        }
         id = json["id"].string; title = json["name"].string
         let artists = json["ar"].isNull ? json["artists"] : json["ar"]
         let record = json["al"].isNull ? json["album"] : json["al"]
@@ -395,6 +407,20 @@ actor NeteaseClient {
         let code = result["code"].int
         guard code == 200 else { throw OnlineError.protocolFailure("网易云未确认保存结果") }
     }
+    func audioQualityDetails(_ id: String) async throws -> OnlineJSON {
+        var endpoint = URLComponents()
+        endpoint.scheme = "https"
+        endpoint.host = "music.163.com"
+        endpoint.path = "/api/song/music/detail/get"
+        endpoint.queryItems = [URLQueryItem(name: "songId", value: id)]
+        guard let url = endpoint.url else { throw URLError(.badURL) }
+        var request = URLRequest(url: url, timeoutInterval: 8)
+        request.setValue(Self.desktopUA, forHTTPHeaderField: "User-Agent")
+        let (data, response) = try await session.data(for: request)
+        guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
+        return try OnlineJSON(data: data)
+    }
+
     func audioURL(_ id: String, cookie: String) async throws -> URL {
         try await audioSource(id,cookie:cookie).url
     }

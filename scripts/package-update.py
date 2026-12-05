@@ -2,7 +2,6 @@
 """Create install and update artifacts from one signed Sono candidate."""
 import argparse
 import base64
-import json
 from hashlib import sha256
 from pathlib import Path
 import plistlib
@@ -70,16 +69,7 @@ ET.SubElement(item, "title").text = f"{version} ({build})"
 ET.SubElement(item, f"{{{sparkle}}}version").text = build
 ET.SubElement(item, f"{{{sparkle}}}shortVersionString").text = version
 ET.SubElement(item, f"{{{sparkle}}}minimumSystemVersion").text = info["LSMinimumSystemVersion"]
-history = json.loads((app / "Contents/Resources/ReleaseHistory.json").read_text())
-entry = next((entry for entry in history if entry["build"] == int(build) and entry["version"] == version), None)
-if entry:
-    sections = [
-        heading + "\n" + "\n".join("• " + line for line in entry[heading])
-        for heading in ("新增", "优化", "修复") if entry.get(heading)
-    ]
-    if sections:
-        ET.SubElement(item, "description").text = "\n\n".join(sections)
-elif args.notes:
+if args.notes:
     ET.SubElement(item, "description").text = args.notes.read_text().strip()
 ET.SubElement(item, "enclosure", {
     "url": args.asset_base_url.rstrip("/") + "/" + quote(archive.name),

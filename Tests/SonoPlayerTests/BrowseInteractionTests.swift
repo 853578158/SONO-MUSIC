@@ -897,7 +897,9 @@ func quickListVirtualizationAndExit() async throws {
     window.contentView = view; window.makeKeyAndOrderFront(nil)
     defer { view.dispose(); window.close() }
     var center = "", chosen = "", played = false
-    let entries = (0..<100_000).map { QuickListEntry(id: "song/\($0)", track: nil) }
+    let visibleSong = LocalTrack(id: "song/8000", folderID: UUID(), url: URL(fileURLWithPath: "/fixture/quick-list.wav"),
+                                 title: "Song", artist: "Artist", album: "", duration: 0, coverURL: nil, playable: true)
+    let entries = (0..<100_000).map { QuickListEntry(id: "song/\($0)", track: $0 == 8000 ? visibleSong : nil) }
     view.update(entries, initial: "song/8000", centerChanged: { center = $0 }, demand: { _ in }, select: { chosen = $0; played = $1 })
     view.layoutSubtreeIfNeeded()
     func findTable(in view: NSView) -> NSTableView? {
@@ -915,18 +917,21 @@ func quickListVirtualizationAndExit() async throws {
     let cover = firstCell.subviews.compactMap { $0 as? NSImageView }.first!
     let texts = firstCell.subviews.compactMap { $0 as? NSTextField }
     let textBounds = texts.map(\.frame).reduce(CGRect.null) { $0.union($1) }
-    try check(cover.frame.minY == textBounds.minY && cover.frame.maxY == textBounds.maxY)
+    try check(cover.frame.size == NSSize(width: 44, height: 44))
+    try check(cover.frame.midY == textBounds.midY)
     let playButton = firstCell.subviews.compactMap { $0 as? NSButton }.first!
     let hover = NSEvent.mouseEvent(with: .mouseMoved, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+    let scrim = SonoGeneratedColors.quickPlayScrim.sonoCGColor(in: playButton.effectiveAppearance)
     firstCell.mouseEntered(with: hover)
-    try check(abs((playButton.layer?.backgroundColor?.alpha ?? 0) - 0.55) < 0.001)
+    try check(!playButton.isHidden && playButton.alphaValue == 1)
+    try check(playButton.layer?.backgroundColor == scrim)
     playButton.mouseEntered(with: hover)
-    try check(abs((playButton.layer?.backgroundColor?.alpha ?? 0) - 0.55) < 0.001)
+    try check(playButton.layer?.backgroundColor == scrim)
     playButton.mouseExited(with: hover)
-    try check(abs((playButton.layer?.backgroundColor?.alpha ?? 0) - 0.55) < 0.001)
+    try check(playButton.layer?.backgroundColor == scrim)
     secondCell.mouseEntered(with: hover)
     try check(firstCell.layer?.backgroundColor?.alpha == 0)
-    try check(playButton.layer?.backgroundColor?.alpha == 0)
+    try check(playButton.alphaValue == 0 && playButton.layer?.backgroundColor?.alpha == 0)
     try check((secondCell.layer?.backgroundColor?.alpha ?? 0) > 0)
     let clip = table.enclosingScrollView!.contentView
     clip.scroll(to: NSPoint(x: 0, y: clip.bounds.minY + 128))
@@ -945,8 +950,11 @@ func quickListVirtualizationAndExit() async throws {
           let scroll = table.enclosingScrollView else { throw CheckFailure.failed("Missing scrollbar") }
     try check(rail.frame.minX - scroll.frame.maxX == 24 && rail.frame.width == 32)
     try check(QuickListScrollbarStyle.width == 8 && QuickListScrollbarStyle.trackWidth == QuickListScrollbarStyle.width && QuickListScrollbarStyle.minimumThumbHeight == 36)
-    let visibleCenter = (scroll.frame.minX + 8 + rail.frame.midX + QuickListScrollbarStyle.width / 2) / 2
-    try check(abs(visibleCenter - view.bounds.midX) < 0.01)
+    let consoleWidth = BrowseMetrics(viewport: view.bounds.size).consoleWidth
+    try check(scroll.frame.width == consoleWidth)
+    let coverLeadingEdge = scroll.frame.minX + SonoDesktopTokens.Spacing.s8
+    let thumbTrailingEdge = rail.frame.midX + QuickListScrollbarStyle.width / 2
+    try check(abs((coverLeadingEdge + thumbTrailingEdge) / 2 - view.bounds.midX) < 0.01)
     func clickEvent(_ type: NSEvent.EventType, point: NSPoint) -> NSEvent {
         NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
     }

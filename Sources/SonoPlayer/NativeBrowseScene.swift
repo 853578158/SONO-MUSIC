@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import SwiftUI
 import QuartzCore
@@ -658,11 +659,17 @@ final class BrowseCanvas: NSView {
         var token: UUID?
     }
     private var compactArtwork: [Int: CompactArtworkRequest] = [:]
+    private func compactResource(_ track: BrowseItem) -> URL? {
+        track.song.flatMap { SelectedSongCovers.shared.url(for: $0.id, preferences: .current) } ?? track.coverURL
+    }
+
     private func compactPreviewImage(_ index: Int) -> Any? {
         guard let actual = carouselTrackIndices[index] else { return nil }
         let track = tracks[actual]
-        if let bitmap = cards[track.id]?.image.contents { return bitmap }
-        return track.coverURL.flatMap { artworkStore.availablePreview($0, presentation: artworkPresentation)?.image }
+        if let card = cards[track.id], card.alternateArtworkApplied { return card.image.contents }
+        let url = compactResource(track)
+        if url == track.coverURL, let image = cards[track.id]?.image.contents { return image }
+        return url.flatMap { artworkStore.availablePreview($0, presentation: artworkPresentation)?.image }
     }
     private func cancelCompactArtwork() {
         for request in compactArtwork.values { artworkStore.cancel(request.token) }
@@ -672,14 +679,14 @@ final class BrowseCanvas: NSView {
         guard previewPhase == .moving else { cancelCompactArtwork(); return }
         artworkStore.updateRequests {
             for (index, request) in compactArtwork {
-                let resource = carouselTrackIndices[index].flatMap { tracks[$0].coverURL }.map { ArtworkPresentation.identity($0, artworkPresentation) }
+                let resource = carouselTrackIndices[index].flatMap { compactResource(tracks[$0]) }.map { ArtworkPresentation.identity($0, artworkPresentation) }
                 if !visible.contains(index) || resource != request.resource {
                     artworkStore.cancel(request.token); compactArtwork[index] = nil
                 }
             }
             for index in visible {
                 guard compactArtwork[index] == nil, let actual = carouselTrackIndices[index],
-                      let url = tracks[actual].coverURL, !finalCarouselFailure(url),
+                      let url = compactResource(tracks[actual]), !finalCarouselFailure(url),
                       compactPreviewImage(index) == nil else { continue }
                 let request = CompactArtworkRequest(resource: ArtworkPresentation.identity(url, artworkPresentation))
                 compactArtwork[index] = request
@@ -871,6 +878,13 @@ final class BrowseCanvas: NSView {
     init(frame frameRect: NSRect, artworkStore: BrowseArtworkStore) {
         self.artworkStore = artworkStore
         super.init(frame: frameRect)
+        selectedCoverChanges = SelectedSongCovers.shared.changed.receive(on: RunLoop.main).sink { [weak self] id in
+            guard let self else { return }
+            if self.previewPhase == .moving { self.updateCompactPreview() }
+            guard let card = self.cards[id], !card.retiring, card.alternateArtwork == nil else { return }
+            self.artworkDemandDirty = true
+            self.render(animated: false)
+        }
         NotificationCenter.default.addObserver(self, selector: #selector(albumCoverPreferencesChanged),
                                                name: AlbumCoverPreferences.changed, object: nil)
         displayProbe.sample = { [weak self] in self?.sampleLoadingProgress() }
@@ -979,6 +993,7 @@ final class BrowseCanvas: NSView {
             carouselRail.reset(); scrubbing = false; demandedDetails = []
             closeScroll(); motion = nil; previewPosition = nil; previewCamera = nil; pointerOrigin = nil; pressedTarget = nil; keyboardTarget = nil; dragging = false
         }
+        browser.artworkCanvas = self
         self.browser = browser; self.play = play; self.catalog = catalog
         browser.captureView = { [weak self, weak browser] in
             guard let self, let browser else { return BrowserLocation() }
@@ -2203,6 +2218,7 @@ final class BrowseCanvas: NSView {
             }
         }
     }
+    private var selectedCoverChanges: AnyCancellable?
     @objc private func albumCoverPreferencesChanged() {
         for card in cards.values where card.alternateArtwork != nil {
             card.alternateArtwork?.cancel()
@@ -2217,7 +2233,9 @@ final class BrowseCanvas: NSView {
     }
 
     private func updateAlbumCover(_ card: Card, track: BrowseItem, pixels: Int, visible: Bool, center: Bool) {
-        guard visible, pixels > 320 || track.coverURL == nil || AlbumCoverPreferences.isPlaceholder(track.coverURL), track.online != nil || track.entity?.kind == .album else {
+        let missingCover = AlbumCoverPreferences.lacksArtwork(track)
+        let selected = track.song.flatMap { SelectedSongCovers.shared.url(for: $0.id, preferences: .current) }
+        guard visible, pixels > 320 || missingCover || selected != nil, track.online != nil || track.entity?.kind == .album else {
             if card.alternateArtwork?.finished == false {
                 card.alternateArtwork?.cancel()
                 card.alternateArtwork = nil
@@ -2235,13 +2253,20 @@ final class BrowseCanvas: NSView {
                 return self.artworkStore.request(url, pixels: pixels, center: center, visible: true,
                                                 presentation: self.artworkPresentation, completion: receive)
             }, cancel: { [weak self] in self?.artworkStore.cancel($0) },
-            receive: { [weak self, weak card] bitmap in
+            quality: preferences.high && !missingCover ? { min($0.image.width, $0.image.height) } : nil,
+            baseline: { [weak card] in
+                guard let card else { return 0 }
+                return Int(min(card.loadedSize.width, card.loadedSize.height))
+            }, receive: { [weak self, weak card] bitmap in
                 guard let self, let card, self.cards[track.id] === card, !card.retiring else { return }
                 CATransaction.begin(); CATransaction.setDisableActions(true)
                 let size = max(bitmap.image.width, bitmap.image.height)
                 self.assignArtwork(bitmap.image, pixels: size, to: card)
                 card.artwork.cancel(in: self.artworkStore)
                 card.alternateArtworkApplied = true
+                if let song = track.song {
+                    DisplayedLyricsCover.shared.remember(bitmap, for: song, preferences: preferences)
+                }
                 card.artworkResult = .complete
                 card.loadedPixels = size
                 card.loadedSize = CGSize(width: bitmap.image.width, height: bitmap.image.height)
@@ -2358,6 +2383,13 @@ final class BrowseCanvas: NSView {
         }
         card.artwork.attach(token, to: generation, in: artworkStore)
     }
+    func displayedCover(for track: LocalTrack) -> (image: CGImage, isReplacement: Bool)? {
+        guard let card = cards[track.id], !card.retiring, card.hasRealArtwork,
+              card.alternateArtworkApplied || !AlbumCoverPreferences.isPlaceholder(card.artwork.url),
+              let contents = card.image.contents, CFGetTypeID(contents as CFTypeRef) == CGImage.typeID else { return nil }
+        return (contents as! CGImage, card.alternateArtworkApplied)
+    }
+
     private func assignArtwork(_ image: CGImage, pixels: Int, to card: Card) {
         if browser?.layout == .carousel, !reduced, card.loadedPixels > 0, pixels > card.loadedPixels {
             let transition = CATransition(); transition.type = .fade; transition.duration = 0.16
@@ -2391,6 +2423,7 @@ final class BrowseCanvas: NSView {
                 card.loadedPixels = max(bitmap.image.width, bitmap.image.height)
                 card.loadedSize = CGSize(width: bitmap.image.width, height: bitmap.image.height)
                 card.hasRealArtwork = !blank; card.artworkReady = true
+                if !blank { browser?.displayedCoverChanged.send(track.id) }
             }
             let failed = track.coverURL.map(finalCarouselFailure) == true
             if track.entity?.kind == .playlist, !card.hasRealArtwork, card.image.contents == nil {
@@ -2545,6 +2578,9 @@ final class BrowseCanvas: NSView {
     }
     private func artworkArrived(_ card: Card) {
         guard !card.retiring else { return }
+        if tracks.indices.contains(card.index), card.hasRealArtwork {
+            browser?.displayedCoverChanged.send(tracks[card.index].id)
+        }
         artworkDemandDirty = true
         guard !rendering else { return }
         if browser?.layout == .wall {

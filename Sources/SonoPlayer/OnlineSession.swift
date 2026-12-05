@@ -29,13 +29,15 @@ struct OnlineTrackInfo: Codable, Sendable, Equatable {
     var numericSongID: String? = nil
     var mediaMID: String? = nil
     var qqRequiresMembershipForFullPlayback: Bool? = nil
+    var qqMissingQualityIDs: Set<String>? = nil
+    var isNeteaseCloud: Bool? = nil
 
     var platform: OnlinePlatform { storedPlatform ?? .netease }
 }
 extension OnlineSong {
     var track: LocalTrack {
         let unavailableReason = privilege["st"].int < 0 ? "网易云当前限制播放这首歌曲。" : nil
-        return LocalTrack(id: "netease/" + id, folderID: UUID(uuidString: "00000000-0000-0000-0000-000000000163")!, url: URL(string: "sono-netease://song/" + id)!, title: title, artist: artist, album: album, duration: duration, coverURL: cover, playable: true, online: OnlineTrackInfo(songID: id, albumID: albumID, artistID: artistID, unavailableReason: unavailableReason, artists: artists))
+        return LocalTrack(id: "netease/" + id, folderID: UUID(uuidString: "00000000-0000-0000-0000-000000000163")!, url: URL(string: "sono-netease://song/" + id)!, title: title, artist: artist, album: album, duration: duration, coverURL: cover, playable: true, online: OnlineTrackInfo(songID: id, albumID: albumID, artistID: artistID, unavailableReason: unavailableReason, artists: artists, isNeteaseCloud: isNeteaseCloud))
     }
 }
 enum OnlinePageKind: Codable, Equatable, Sendable {
@@ -1890,12 +1892,42 @@ final class OnlineSession: ObservableObject {
         confirmedQualityMembership = level
     }
 
-    private func requestedQualities(_ platform: OnlinePlatform) async -> [AudioQuality]? {
+    func unavailableAudioQualities(for info: OnlineTrackInfo) async -> Set<String> {
+        if info.platform == .qq { return info.qqMissingQualityIDs ?? [] }
+        guard activePlatform == .netease, let response = try? await client.audioQualityDetails(info.songID), response["code"].int == 200, response["data"]["songId"].string == info.songID,
+           case .object(let files) = response["data"] else { return [] }
+        let fields = ["standard": "l", "higher": "m", "exhigh": "h", "lossless": "sq",
+                      "hires": "hr", "jyeffect": "je", "sky": "sk", "jymaster": "jm"]
+        return Set(fields.compactMap { id, field in files[field]?.isNull == true ? id : nil })
+    }
+
+    private func isCloudAudio(_ info: OnlineTrackInfo, cookie: String) async -> Bool {
+        if let known = info.isNeteaseCloud { return known }
+        guard !cookie.isEmpty, info.songID.utf8.allSatisfy({ (48...57).contains($0) }),
+              !info.songID.isEmpty else { return false }
+
+        if let detail = try? await fetchSongs([info.songID], cookie: cookie)
+            .first(where: { $0["id"].string == info.songID }),
+           let confirmed = OnlineSong(detail).isNeteaseCloud {
+            return confirmed
+        }
+
+        guard !Task.isCancelled,
+              let response = try? await client.request("/api/v1/cloud/get/byids",
+                  ["songIds": "[\(info.songID)]"], cookie: cookie, weapi: true),
+              response["code"].int == 200 else { return false }
+        return response["data"].array.contains { $0["songId"].string == info.songID }
+    }
+
+    private func requestedQualities(_ platform: OnlinePlatform) async -> [AudioQuality] {
         let preferred = preferredQuality(platform)
-        guard preferred.id != AudioQuality.automatic.id else { return nil }
-        if preferred.membership > 0 && qualityMembership == nil { await refreshQualityMembership(platform) }
-        return (Array(platform.audioQualities.prefix { $0.id != preferred.id }) + [preferred])
-            .reversed().filter { $0.membership <= (qualityMembership ?? 0) }
+        let catalog = platform.audioQualities
+        let automatic = preferred.id == AudioQuality.automatic.id
+        if (automatic || preferred.membership > 0) && qualityMembership == nil {
+            await refreshQualityMembership(platform)
+        }
+        let candidates = automatic ? catalog : Array(catalog.prefix { $0.id != preferred.id }) + [preferred]
+        return candidates.reversed().filter { $0.membership <= (qualityMembership ?? 0) }
     }
 
     var lyricsPreparationRevision: UUID { accountRevision }
@@ -1926,24 +1958,43 @@ final class OnlineSession: ObservableObject {
                 guard revision == accountRevision else { throw CancellationError() }
             } else if authentication == .offlineCache { throw OnlineError.loginRequired }
             let auth = cookie
+            let cloud = await isCloudAudio(info, cookie: auth)
+            try Task.checkCancellation()
+            guard revision == accountRevision else { throw CancellationError() }
+            if cloud {
+                var source = try await client.audioSource(info.songID, cookie: auth)
+                try Task.checkCancellation()
+                guard revision == accountRevision else { throw CancellationError() }
+                source.isNeteaseCloud = true
+                return source
+            }
             let qualities = await requestedQualities(.netease)
             var preview: OnlineAudioSource?
-            for quality in qualities ?? [.init(id: "exhigh", title: "极高")] {
+            var best: (index: Int, source: OnlineAudioSource)?
+            for (index, quality) in qualities.enumerated() {
+                if let best, best.index <= index { return best.source }
                 try Task.checkCancellation()
                 guard revision == accountRevision else { throw CancellationError() }
                 do {
                     let source = try await client.audioSource(info.songID, cookie: auth, level: quality.id)
                     try Task.checkCancellation()
                     guard revision == accountRevision else { throw CancellationError() }
-                    if let qualities, let actual = source.qualityID,
-                       OnlinePlatform.netease.audioQualities.contains(where: { $0.id == actual }),
-                       !qualities.contains(where: { $0.id == actual }) { continue }
-                    if qualities == nil || !source.isPreview { return source }
-                    if preview == nil { preview = source }
-                } catch OnlineError.unavailable where qualities != nil {
+                    let exact = qualities.firstIndex { $0.id == source.qualityID }
+                    if exact == nil, OnlinePlatform.netease.audioQualities.contains(where: { $0.id == source.qualityID }) {
+                        continue
+                    }
+                    if source.isPreview {
+                        if preview == nil { preview = source }
+                    } else if let exact {
+                        if exact < (best?.index ?? qualities.count) { best = (exact, source) }
+                    } else if best == nil {
+                        best = (qualities.count, source)
+                    }
+                } catch OnlineError.unavailable {
                     continue
                 }
             }
+            if let best { return best.source }
             if let preview { return preview }
             throw OnlineError.unavailable
         } catch {

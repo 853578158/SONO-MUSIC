@@ -33,7 +33,10 @@ final class SystemMedia {
             return .success
         }))
         // Coalesce @Published's will-change notifications, then read final values.
-        changes = session.objectWillChange.merge(with: session.audio.objectWillChange).debounce(for: .milliseconds(40), scheduler: RunLoop.main).sink { [weak self] _ in self?.refresh() }
+        changes = session.objectWillChange.merge(with: session.audio.objectWillChange)
+            .merge(with: SelectedSongCovers.shared.changed.filter { [weak session] in $0 == session?.audio.current?.id }.map { _ in () })
+            .merge(with: NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed).map { _ in () })
+            .debounce(for: .milliseconds(40), scheduler: RunLoop.main).sink { [weak self] _ in self?.refresh() }
         refresh()
     }
 
@@ -61,9 +64,10 @@ final class SystemMedia {
             resetArtwork(); center.nowPlayingInfo = nil; center.playbackState = .stopped
             return
         }
-        if artworkURL != track.coverURL {
-            resetArtwork(); artworkURL = track.coverURL
-            if let url = track.coverURL {
+        let url = SelectedSongCovers.shared.url(for: track.id, preferences: .current) ?? track.coverURL
+        if artworkURL != url {
+            resetArtwork(); artworkURL = url
+            if let url {
                 artworkToken = BrowseArtworkStore.shared.request(url, pixels: 512, center: true) { [weak self] bitmap in
                     guard let self, !self.stopped, self.artworkURL == url, let bitmap else { return }
                     self.artwork = Self.makeArtwork(bitmap)

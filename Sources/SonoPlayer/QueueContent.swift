@@ -498,11 +498,46 @@ private struct QueueSongCover: View {
     let replayEnabled: Bool
     @State private var hovered = false
 
-    private var artwork: some View {
-        Group {
+    @State private var selectedURL: URL?
+    @State private var selectedImage: CGImage?
+    @State private var coverRequest: UUID?
+
+    private func refreshCover() {
+        let url = SelectedSongCovers.shared.url(for: track.id, preferences: .current)
+        guard url != selectedURL else { return }
+        clearCover()
+        selectedURL = url
+        if let url {
+            coverRequest = BrowseArtworkStore.shared.request(url, pixels: 160, center: false) { bitmap in
+                if selectedURL == url { selectedImage = bitmap?.image }
+            }
+        }
+    }
+
+    private func clearCover() {
+        BrowseArtworkStore.shared.cancel(coverRequest)
+        coverRequest = nil
+        selectedURL = nil
+        selectedImage = nil
+    }
+
+    @ViewBuilder private var originalArtwork: some View {
             if track.coverURL != nil { Cover(track: track) }
             else { RoundedRectangle(cornerRadius: 4).fill(Color(nsColor: SonoGeneratedColors.quickPlaceholder)).overlay { SonoIcon(name: "icon-music", size: SonoDesktopTokens.SvgSize.s24 * scale, tint: Color(nsColor: SonoGeneratedColors.interfacePlaceholderIcon)).sonoIconFrame(SonoDesktopTokens.IconFrame.s24 * scale) } }
-        }.frame(width: SonoDesktopTokens.Cover.listCover * scale, height: SonoDesktopTokens.Cover.listCover * scale)
+    }
+
+    private var artwork: some View {
+        Group {
+            if let selectedImage {
+                Image(decorative: selectedImage, scale: 1).resizable().scaledToFill()
+            } else { originalArtwork }
+        }
+        .frame(width: SonoDesktopTokens.Cover.listCover * scale, height: SonoDesktopTokens.Cover.listCover * scale)
+        .onAppear { refreshCover() }
+        .onChange(of: track.id) { refreshCover() }
+        .onDisappear { clearCover() }
+        .onReceive(SelectedSongCovers.shared.changed.filter { $0 == track.id }) { _ in refreshCover() }
+        .onReceive(NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed)) { _ in refreshCover() }
     }
     var body: some View {
         Group {

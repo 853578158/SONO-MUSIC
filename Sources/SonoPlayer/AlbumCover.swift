@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CryptoKit
 
 struct AlbumCoverPreferences: Equatable, Sendable {
@@ -16,6 +17,10 @@ struct AlbumCoverPreferences: Equatable, Sendable {
     static func isPlaceholder(_ url: URL?) -> Bool {
         url?.host?.hasSuffix(".music.126.net") == true &&
             url?.path == "/C6Vro2l0BH59Wka9gOaC6w==/109951171180358170.jpg"
+    }
+
+    static func lacksArtwork(_ item: BrowseItem) -> Bool {
+        item.coverURL?.scheme == nil || isPlaceholder(item.coverURL) || item.song?.searchCoverFallback == true
     }
 
     func upgradedURL(_ url: URL?) -> URL? {
@@ -43,6 +48,7 @@ struct AlbumCoverMatch: Hashable, Sendable, Codable {
     var song: String?
 
     var sourceID: Int64?
+    var upgradeLookup: String?
 
     fileprivate static func performer(_ name: String) -> String {
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -50,10 +56,7 @@ struct AlbumCoverMatch: Hashable, Sendable, Codable {
     }
 
     init?(_ item: BrowseItem) {
-        let cover = item.coverURL
-        // NetEase cloud-library tracks can share this note icon across unrelated albums.
-        let noteIcon = AlbumCoverPreferences.isPlaceholder(cover)
-        missingArtwork = cover?.scheme == nil || noteIcon || item.song?.searchCoverFallback == true
+        missingArtwork = AlbumCoverPreferences.lacksArtwork(item)
         if let entity = item.entity, entity.kind == .album {
             title = entity.title
             artist = entity.subtitle
@@ -278,13 +281,18 @@ actor AlbumCoverArchive {
             var qualifiers: [String] = []
             while let range = title.range(of: #"(?i)(?:\s*[（(\[]([^()（）\[\]]+)[）)\]]|\s+[-–—]\s+([^()]+))$"#, options: .regularExpression) {
                 let suffix = String(title[range]).trimmingCharacters(in: CharacterSet(charactersIn: " ()（）[]-–—"))
-                guard suffix.range(of: #"(?i)(?:\b(?:live|remix|edit|version|instrumental|acoustic|karaoke|remaster(?:ed)?|bonus track|feat\.|with)\b|dj|版$|现场|現場|伴奏|主题曲|主題曲)"#, options: .regularExpression) != nil else { break }
+                guard suffix.range(of: #"(?i)(?:\b(?:live|remix|edit|version|instrumental|acoustic|karaoke|remaster(?:ed)?|bonus track|feat|with)\b|dj|版$|现场|現場|伴奏|主题曲|主題曲)"#, options: .regularExpression) != nil else { break }
                 qualifiers.insert(normalized(suffix), at: 0)
                 title = String(title[..<range.lowerBound]).trimmingCharacters(in: .whitespaces)
             }
             base = title
             version = qualifiers.joined(separator: " ")
         }
+    }
+
+    private static func primaryArtist(_ credit: String) -> String {
+        credit.components(separatedBy: CharacterSet(charactersIn: "/&、")).first?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? credit
     }
 
     private static func sameArtists(_ lhs: String, _ rhs: String) -> Bool {
@@ -305,28 +313,36 @@ actor AlbumCoverArchive {
         try Task.checkCancellation()
         nextCatalogRequest = .now.advanced(by: .seconds(3.1))
         let requested = SongName(song)
-        let term = requested.base
+        let searchArtist = match.upgradeLookup == nil ? match.artist : Self.primaryArtist(match.artist)
+        let searchTerm = searchArtist + " " + song
+        let traditionalTerm = searchTerm.applyingTransform(StringTransform("Traditional-Simplified"), reverse: true) ?? searchTerm
         var components = URLComponents(string: "https://itunes.apple.com/search")!
-        components.queryItems = [.init(name: "term", value: match.artist + " " + term),
+        components.queryItems = [.init(name: "term", value: match.upgradeLookup == nil ? match.artist + " " + requested.base : traditionalTerm),
                                  .init(name: "country", value: "tw"), .init(name: "entity", value: "song"),
                                  .init(name: "limit", value: "25"), .init(name: "lang", value: "zh_tw")]
         let (data, response) = try await session.data(for: URLRequest(url: components.url!, timeoutInterval: 10))
         guard (response as? HTTPURLResponse)?.statusCode == 200 else { throw URLError(.badServerResponse) }
         let records = try JSONDecoder().decode(CatalogResponse.self, from: data).results
         let album = Self.normalized(match.title), artist = Self.normalized(match.artist)
-        let base = Self.normalized(term)
+        let base = requested.base
         guard !base.isEmpty else { return nil }
         let albumKey = album.replacingOccurrences(of: artist, with: "")
         var best: (score: Int, url: URL)?
         for record in records {
             let candidate = SongName(record.trackName)
-            guard Self.sameArtists(record.artistName, match.artist),
+            guard Self.sameArtists(record.artistName, match.artist) ||
+                    (match.upgradeLookup != nil && Self.sameArtists(record.artistName, Self.primaryArtist(match.artist))),
                   candidate.full == requested.full || Self.normalized(candidate.base) == base,
                   let url = record.artworkUrl100, url.scheme == "https", url.host?.hasSuffix(".mzstatic.com") == true else { continue }
             let edition = Self.normalized(record.collectionName).replacingOccurrences(of: artist, with: "")
             let albumMatches = !albumKey.isEmpty && !edition.isEmpty &&
                 (edition == albumKey || edition.hasPrefix(albumKey) || albumKey.hasPrefix(edition))
-            let sameVersion = candidate.full == requested.full || candidate.version == requested.version
+            let guests = match.artist.components(separatedBy: CharacterSet(charactersIn: "/&、")).dropFirst()
+                .map(Self.normalized).filter { !$0.isEmpty }
+            let featureCredit = !guests.isEmpty && requested.version.isEmpty &&
+                candidate.version == "feat" + guests.joined()
+            let sameVersion = candidate.full == requested.full || candidate.version == requested.version || featureCredit
+            if match.upgradeLookup != nil && (!sameVersion || edition != albumKey || edition.isEmpty) { continue }
             let distance = match.seconds.flatMap { seconds in record.trackTimeMillis.map { abs($0 / 1000 - seconds) } }
             let score = (sameVersion ? 1000 : 0) + (albumMatches ? 200 : 0) + (distance.map { 90 - min(90, $0) } ?? 0)
             // Catalogue relevance decides ties among verified performances of the same song.
@@ -337,6 +353,10 @@ actor AlbumCoverArchive {
 
     private func lookup(_ original: AlbumCoverMatch) async -> CoverID? {
         var match = original
+        if match.upgradeLookup == "catalog" {
+            guard let song = match.song, let image = try? await catalogCover(match, song: song) else { return nil }
+            return .catalog(image)
+        }
         if let id = match.sourceID, id > 0 {
             var endpoint = URLComponents(string: "https://music.163.com/api/song/detail")!
             endpoint.queryItems = [.init(name: "ids", value: "[\(id)]")]
@@ -376,11 +396,14 @@ actor AlbumCoverArchive {
                 return cover
             }
             let title = Self.quoted(match.title)
-            let artist = Self.quoted(match.artist)
+            let credit = match.upgradeLookup == nil ? match.artist : Self.primaryArtist(match.artist)
+            let artist = Self.quoted(credit)
             let result: Search = try await fetch("release", query: [.init(name: "query", value: "release:\(title) AND artist:\(artist)"), .init(name: "limit", value: "25")])
             let candidates = result.releases.filter { release in
                 Self.normalized(release.title) == Self.normalized(match.title) &&
-                Self.sameArtists(release.artistCredit.map(\.name).joined(separator: " / "), match.artist) &&
+                (Self.sameArtists(release.artistCredit.map(\.name).joined(separator: " / "), match.artist) ||
+                 (match.upgradeLookup != nil && match.song != nil &&
+                  Self.sameArtists(release.artistCredit.map(\.name).joined(separator: " / "), credit))) &&
                 (match.count == nil || match.count == release.trackCount) &&
                 (match.year.map { year in release.date?.hasPrefix(year) == true } ?? true)
             }
@@ -455,6 +478,38 @@ extension AlbumCoverPreferences {
 }
 
 @MainActor
+final class SelectedSongCovers {
+    static let shared = SelectedSongCovers()
+    let changed = PassthroughSubject<String, Never>()
+    private struct Entry: Codable {
+        let id: String
+        let high: Bool
+        let archive: Bool
+        let url: URL
+    }
+    private let key = "selectedSongCoverURLs"
+    private var entries: [Entry]
+
+    private init() {
+        let data = PerformanceEnvironment.defaults.data(forKey: key)
+        entries = data.flatMap { try? JSONDecoder().decode([Entry].self, from: $0) } ?? []
+    }
+
+    func url(for id: String, preferences: AlbumCoverPreferences) -> URL? {
+        entries.last { $0.id == id && $0.high == preferences.high && $0.archive == preferences.archive }?.url
+    }
+
+    func remember(_ url: URL, for id: String, preferences: AlbumCoverPreferences) {
+        guard self.url(for: id, preferences: preferences) != url else { return }
+        entries.removeAll { $0.id == id && $0.high == preferences.high && $0.archive == preferences.archive }
+        entries.append(Entry(id: id, high: preferences.high, archive: preferences.archive, url: url))
+        if entries.count > 512 { entries.removeFirst() }
+        if let data = try? JSONEncoder().encode(entries) { PerformanceEnvironment.defaults.set(data, forKey: key) }
+        changed.send(id)
+    }
+}
+
+@MainActor
 final class AlbumCoverRequest<Image> {
     let item: BrowseItem
     let pixels: Int
@@ -465,42 +520,121 @@ final class AlbumCoverRequest<Image> {
     private var cancelled = false
     private let cancelLoad: (UUID?) -> Void
     private let load: (URL, @escaping (Image?) -> Void) -> UUID?
-    private let receive: (Image) -> Void
+    private let receive: (Image, URL) -> Void
+    private let quality: ((Image) -> Int)?
+    private let baseline: () -> Int
+    private var selectionChanges: AnyCancellable?
+    private var appliedURL: URL?
+    private var best = 0
+    private var catalog: AlbumCoverMatch?
 
     init(item: BrowseItem, pixels: Int, center: Bool = true, preferences: AlbumCoverPreferences,
          load: @escaping (URL, @escaping (Image?) -> Void) -> UUID?,
-         cancel: @escaping (UUID?) -> Void, receive: @escaping (Image) -> Void) {
+         cancel: @escaping (UUID?) -> Void, quality: ((Image) -> Int)? = nil,
+         baseline: @escaping () -> Int = { 0 }, receive: @escaping (Image) -> Void) {
         self.item = item
         self.center = center
         self.pixels = pixels
         self.load = load
         cancelLoad = cancel
-        self.receive = receive
+        self.receive = { image, url in
+            receive(image)
+            if let song = item.song { SelectedSongCovers.shared.remember(url, for: song.id, preferences: preferences) }
+        }
+        self.quality = quality
+        self.baseline = baseline
+        if let song = item.song {
+            let selections = SelectedSongCovers.shared
+            selectionChanges = selections.changed.filter { $0 == song.id }.sink { [weak self] _ in
+                guard let self, !self.cancelled, let url = selections.url(for: song.id, preferences: preferences),
+                      self.appliedURL != url else { return }
+                self.task?.cancel()
+                self.cancelLoad(self.token)
+                self.catalog = nil
+                self.showSelection(url, receive: receive)
+            }
+            if let url = selections.url(for: song.id, preferences: preferences),
+               quality == nil || !preferences.archive || preferences.upgradedURL(item.coverURL) != url {
+                showSelection(url, receive: receive)
+                return
+            }
+        }
         task = Task { [weak self] in
-            let urls = await preferences.alternatives(for: item, center: center)
+            var urls: [URL]
+            if quality != nil, pixels > 320, preferences.high, preferences.archive,
+               var match = AlbumCoverMatch(item), !match.missingArtwork {
+                urls = []
+                match.upgradeLookup = "release"
+                if let url = await AlbumCoverArchive.shared.image(for: match, high: true, center: center) {
+                    urls.append(url)
+                }
+                match.upgradeLookup = "catalog"
+                self?.catalog = match
+            } else {
+                urls = await preferences.alternatives(for: item, center: center)
+            }
+            if quality != nil, let url = preferences.upgradedURL(item.coverURL), !urls.contains(url) {
+                urls.insert(url, at: 0)
+            }
             guard !Task.isCancelled else { return }
             self?.loadNext(urls[...])
         }
     }
 
+    private func showSelection(_ url: URL, receive: @escaping (Image) -> Void) {
+        appliedURL = url
+        finished = false
+        token = load(url) { [weak self] image in
+            guard let self, !self.cancelled, self.appliedURL == url else { return }
+            self.finished = true
+            if let image { receive(image) }
+        }
+    }
+
     private func loadNext(_ urls: ArraySlice<URL>) {
         guard !cancelled else { return }
-        guard let url = urls.first else { finished = true; return }
+        guard let url = urls.first else {
+            guard let match = catalog else { finished = true; return }
+            catalog = nil
+            let center = center
+            task = Task { [weak self] in
+                let url = await AlbumCoverArchive.shared.image(for: match, high: true, center: center)
+                guard !Task.isCancelled else { return }
+                self?.loadNext([url].compactMap { $0 }[...])
+            }
+            return
+        }
         var completedSynchronously = false
         let request = load(url) { [weak self] image in
             completedSynchronously = true
             guard let self, !self.cancelled else { return }
             self.token = nil
             if let image {
-                self.finished = true
-                self.receive(image)
-            } else { self.loadNext(urls.dropFirst()) }
+                guard let quality = self.quality else {
+                    self.finished = true
+                    self.appliedURL = url
+                    self.receive(image, url)
+                    return
+                }
+                let score = quality(image)
+                if score > max(self.best, self.baseline()) {
+                    self.best = score
+                    self.appliedURL = url
+                    self.receive(image, url)
+                }
+                if score >= self.pixels, url.host?.hasSuffix(".music.126.net") != true, url.host != "y.gtimg.cn" {
+                    self.finished = true
+                    return
+                }
+            }
+            self.loadNext(urls.dropFirst())
         }
         if !completedSynchronously { token = request }
     }
 
     func cancel() {
         cancelled = true
+        selectionChanges = nil
         task?.cancel()
         cancelLoad(token)
     }

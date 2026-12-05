@@ -784,13 +784,13 @@ func lyricsStaticTimingTests() throws {
     let preferredMode = LyricsPageMode.standard
     try check(preferredMode.displayed(narrow: true) == .classic)
     try check(preferredMode.displayed(narrow: false) == .standard)
-    for mode in [LyricsPageMode.classic, .lyrics] {
-        try check(mode.displayed(narrow: true) == mode)
-        try check(mode.displayed(narrow: false) == mode)
-    }
+    try check(LyricsPageMode.classic.preference == .standard)
+    try check(LyricsPageMode.classic.displayed(narrow: false) == .standard)
+    try check(LyricsPageMode.lyrics.displayed(narrow: true) == .lyrics)
+    try check(LyricsPageMode.lyrics.displayed(narrow: false) == .lyrics)
     try check(LyricsPageLayout.centeredLyricsWidth(for: 800) == 664)
     try check(LyricsPageLayout.centeredLyricsWidth(for: 1400) == 800)
-    try check(LyricsPageMode.allCases.filter { $0.isAvailable(narrow: true) } == [.classic, .lyrics])
+    try check(LyricsPageMode.selectable == [.standard, .lyrics])
     let compactMetadata = LyricsPageLayout.metadataSizes
     try check(compactMetadata.title == 32 && compactMetadata.artist == 20)
     let compactMetadataHeight = LyricsPageLayout.metadataLineHeight(size: compactMetadata.title, weight: SonoDesktopTokens.FontWeight.semibold)

@@ -105,7 +105,9 @@ if [[ -n "$SPARKLE_DIR" ]]; then
     FRAMEWORK="$APP/Contents/Frameworks/Sparkle.framework"
     codesign --force --deep --sign - "$FRAMEWORK"
 fi
-cp "${SONO_RELEASE_HISTORY:-ReleaseHistory.json}" "$APP/Contents/Resources/ReleaseHistory.json"
+if [[ -f "$APP/Contents/Resources/ReleaseHistory.json" ]]; then
+    rm "$APP/Contents/Resources/ReleaseHistory.json"
+fi
 cp UpdateRecovery.txt "$APP/Contents/Resources/UpdateRecovery.txt"
 cp AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
 mkdir -p "$APP/Contents/Resources/Licenses"

@@ -25,18 +25,17 @@ enum LyricsPageMode: String, CaseIterable {
 
     var title: String {
         switch self {
-        case .standard: "标准"
-        case .classic: "经典"
+        case .standard, .classic: "自适应"
         case .lyrics: "歌词"
         }
     }
 
-    func isAvailable(narrow: Bool) -> Bool {
-        !narrow || self != .standard
-    }
+    static let selectable: [Self] = [.standard, .lyrics]
+
+    var preference: Self { self == .classic ? .standard : self }
 
     func displayed(narrow: Bool) -> Self {
-        isAvailable(narrow: narrow) ? self : .classic
+        preference == .standard && narrow ? .classic : preference
     }
 }
 
@@ -196,11 +195,12 @@ struct LyricsPage<Controls: View>: View {
     let backgroundCanStart: Bool
 
     let controlsPinned: Bool
-    let controls: (Bool) -> Controls
+    let controls: (Bool, Binding<Bool>) -> Controls
     let openAlbum: (LocalTrack) -> Void
     let openArtist: (OnlineArtist) -> Void
     let close: () -> Void
-    @StateObject private var artwork = LyricsArtworkModel()
+    @State private var moreActions = false
+    @ObservedObject var artwork: LyricsArtworkModel
     @State private var displayedSlot: LyricsPageLayout.TextPlacement?
     @State private var bottomMetadataVisible = false
     @State private var slotAlpha: CGFloat = 1
@@ -228,9 +228,9 @@ struct LyricsPage<Controls: View>: View {
     private var textureAppearance: LyricsTextureStyle {
         autoMatch ? .clear : (LyricsTextureStyle(rawValue:textureStyle) ?? .clear)
     }
-    @AppStorage("lyricsDarkWebBackground", store: PerformanceEnvironment.defaults) private var darkWebBackground = false
-    @AppStorage("lyricsLightPaletteStyle", store: PerformanceEnvironment.defaults) private var paletteStyle = LyricsLightPaletteStyle.artwork.rawValue
-    private var lightPalette: LyricsLightPaletteStyle { LyricsLightPaletteStyle(rawValue: paletteStyle) ?? .artwork }
+    @AppStorage("lyricsDarkWebBackground", store: PerformanceEnvironment.defaults) private var darkWebBackground = true
+    @AppStorage("lyricsLightPaletteStyle", store: PerformanceEnvironment.defaults) private var paletteStyle = LyricsLightPaletteStyle.texture.rawValue
+    private var lightPalette: LyricsLightPaletteStyle { LyricsLightPaletteStyle(rawValue: paletteStyle) ?? .texture }
     private var ink: LyricsInk { LyricsInk(light: presentedLight >= 0.5, contentAdaptive: true) }
     private var textOpacity: Double {
         LyricsArtworkProcessor.smooth(0.17, 0.45, abs(Double(presentedLight)-0.5))
@@ -279,17 +279,16 @@ struct LyricsPage<Controls: View>: View {
             let mode = preferredMode.displayed(narrow: narrow)
             let classic = mode == .classic
             let lyricsOnly = mode == .lyrics
-            let automaticFill = preferredMode == .standard
+            let automaticFill = preferredMode.preference == .standard
             let fill = coverFill || automaticFill
             let standard = LyricsPageLayout(size: size, fill: fill, layoutProgress: 0)
             let queueOpen = session.queueOpen
-            let collapsed = dockCollapsed && !(classic && queueOpen)
+            let collapsed = dockCollapsed
             let resize = LyricsPageLayout.resizePresentation(size: size, textLeft: standard.textLeft, dockInset: LyricsDockMetrics.expandedProgressTop - (collapsed ? LyricsDockMetrics.collapsedOffset : 0))
             let textPlacement = resize.text
             let groupSize = size
             let isLightCover = artwork.analysis?.profile.light == 1
-            let manualClassic = preferredMode == .classic
-            LyricsPageMotion(queue: queueOpen ? 1 : 0, dock: collapsed ? 1 : 0, portrait: manualClassic || (automaticFill && resize.text == .bottom) ? 1 : 0, lyricsOnly: lyricsOnly ? 1 : 0, centered: automaticFill && resize.text != .column && !queueOpen ? 1 : 0) { queue, dock, classicBlend, lyricsBlend, centerBlend in
+            LyricsPageMotion(queue: queueOpen ? 1 : 0, dock: collapsed ? 1 : 0, portrait: automaticFill && resize.text == .bottom ? 1 : 0, lyricsOnly: lyricsOnly ? 1 : 0, centered: automaticFill && resize.text != .column && !queueOpen ? 1 : 0) { queue, dock, classicBlend, lyricsBlend, centerBlend in
                 let portrait = classicBlend
                 let layout = LyricsPageLayout(size:size, contentTop:contentTop, queueProgress:reduced ? (queueOpen ? 1 : 0) : queue, stacked: narrow, fill: fill, layoutProgress: portrait)
                 let automaticCover = automaticFill && queue == 0
@@ -341,7 +340,7 @@ struct LyricsPage<Controls: View>: View {
                 let groupWidth = bottomText ? bottomLayout.textWidth : automaticFill ? max(268, groupStandard.textWidth) : textWidth
                 let groupCentering = bottomText ? CGFloat(1) : automaticFill ? 0 : centering
                 ZStack(alignment:.topLeading) {
-                    LyricsMetalBackground(analysis:artwork.analysis,artworkRect:lyricsOnly ? .zero : visibleArtworkRect, feather:feather.strengths, reduced:reduced, contrast:accessibilityContrast == .increased, backgroundDynamic:backgroundDynamic, musicMotion:.init(enabled:musicMotion,style:LyricsMusicMotionStyle(rawValue:motionStyle) ?? .balanced,strength:motionStrength), audio:session.audio, paletteStyle: lightPalette, textureStyle: textureAppearance, darkWebBackground: darkWebBackground, backgroundCanStart: backgroundCanStart) { light in
+                    LyricsMetalBackground(analysis:artwork.analysis,artworkRect:lyricsOnly ? .zero : visibleArtworkRect, feather:feather.strengths, reduced:reduced, contrast:accessibilityContrast == .increased, backgroundDynamic:backgroundDynamic, musicMotion:.init(enabled:musicMotion,style:LyricsMusicMotionStyle(rawValue:motionStyle) ?? .balanced,strength:motionStrength), audio:session.audio, paletteStyle: lightPalette, textureStyle: textureAppearance, darkWebBackground: darkWebBackground, backgroundCanStart: backgroundCanStart, showPreparedBackground: !backgroundCanStart && artwork.prepared != nil && artwork.result === DisplayedLyricsCover.shared.prepared(for: track)?.result) { light in
                         presentedLight = light
                     }
                     .frame(width:size.width,height:size.height)
@@ -380,7 +379,7 @@ struct LyricsPage<Controls: View>: View {
                                 }.frame(width: bottomText ? min(groupWidth, size.width / 2) : groupWidth)
                                 .frame(maxWidth:.infinity,alignment: bottomText ? .center : .leading).zIndex(1)
                                 if showsLyrics {
-                                NativeLyricsView(document:lyrics.document,revision:lyrics.documentRevision,status:lyrics.status,audio:session.audio,reduced:reduced,contrast:accessibilityContrast == .increased, ink:ink,presented: queue < 0.99, centering: groupCentering, centerCurrentLine: bottomText || mode != .standard, typeProgress: typeProgress, resizingColumn: automaticFill && centerBlend > 0 && centerBlend < 1, layoutMoving: !automaticFill && (classicBlend != (manualClassic ? 1 : 0) || lyricsBlend != (lyricsOnly ? 1 : 0)))
+                                NativeLyricsView(document:lyrics.document,revision:lyrics.documentRevision,status:lyrics.status,audio:session.audio,reduced:reduced,contrast:accessibilityContrast == .increased, ink:ink,presented: queue < 0.99, centering: groupCentering, centerCurrentLine: bottomText || mode != .standard, typeProgress: typeProgress, resizingColumn: automaticFill && centerBlend > 0 && centerBlend < 1, layoutMoving: !automaticFill && (classicBlend != 0 || lyricsBlend != (lyricsOnly ? 1 : 0)))
                                     .frame(maxHeight:.infinity)
                                     .transition(.opacity.animation(.easeOut(duration: 0.18)))
                                 }
@@ -420,8 +419,8 @@ struct LyricsPage<Controls: View>: View {
                         .allowsHitTesting(queueOpen).accessibilityHidden(!queueOpen)
                     }
 
-                    LyricsPlaybackDock(isPlaying:session.audio.isPlaying,pinned:controlsPinned || (classic && queueOpen),
-                                       collapsed:$dockCollapsed, collapseProgress:dock, controls:controls)
+                    LyricsPlaybackDock(pinned:controlsPinned || moreActions,
+                                       collapsed:$dockCollapsed, collapseProgress:dock, controls: { controls($0, $moreActions) })
                         .opacity(textOpacity)
                         .frame(width:size.width,height:LyricsDockMetrics.height)
                         .offset(y:max(0,size.height - LyricsDockMetrics.height))
@@ -435,25 +434,47 @@ struct LyricsPage<Controls: View>: View {
             .animation(reduced ? nil : .timingCurve(0.25,0.1,0.25,1,duration:0.28),value:collapsed)
             .animation(reduced ? nil : .easeOut(duration:0.32),value:preferredMode)
             .animation(reduced ? .linear(duration:0.12) : .easeOut(duration:0.24), value: automaticFill ? textPlacement : nil)
+            .overlay {
+                if settings {
+                    Button {
+                        settings = false
+                        moreActions = false
+                    } label: {
+                        Color.clear.contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .keyboardShortcut(.cancelAction)
+                    .accessibilityLabel("关闭浮层")
+                }
+            }
             .overlay(alignment: .topLeading) {
                 HStack {
                     LyricsChromeButton(label: "退出歌词页", action: close) {
                         SonoIcon(name: "icon-chevron-down", size: SonoDesktopTokens.SvgSize.s24)
                     }
                     Spacer()
-                    LyricsChromeButton(label: "歌词设置", action: { settings.toggle() }) {
+                    LyricsChromeButton(label: "歌词设置", action: { moreActions = false; settings.toggle() }) {
                         Image(systemName: "slider.horizontal.3")
                             .font(.system(size: SonoDesktopTokens.SymbolSize.control))
                             .foregroundStyle(Color(nsColor: ink.primary))
                     }
-                        .popover(isPresented:$settings,arrowEdge:.bottom) {
+                }
+                .environment(\.lyricsInk, ink)
+                .padding(.horizontal, SonoChromeMetrics.horizontalInset)
+                .padding(.top, SonoChromeMetrics.topInset)
+                .frame(width: size.width, alignment: .topLeading)
+            }
+            .overlay(alignment: .topTrailing) {
+                if settings {
+                    let top = SonoChromeMetrics.topInset + SonoChromeMetrics.buttonSize + 8
+                    let inset = SonoChromeMetrics.horizontalInset
+                    LyricsWindowPanel(width: min(320, max(0, size.width - 2 * inset)),
+                                      height: max(0, size.height - top - inset)) {
                             VStack(alignment:.leading,spacing:SonoDesktopTokens.Spacing.s16) {
                                 SonoThemeSegments("模式", selection: Binding(
-                                    get: { mode },
+                                    get: { preferredMode.preference },
                                     set: { preferredMode = $0 }
-                                ), options: LyricsPageMode.allCases, disabledReason: {
-                                    $0.isAvailable(narrow: narrow) ? nil : "当前尺寸无法使用该布局"
-                                }) {
+                                ), options: LyricsPageMode.selectable) {
                                     $0.title
                                 }
                                 .zIndex(1)
@@ -469,7 +490,18 @@ struct LyricsPage<Controls: View>: View {
                                         Image(systemName:"chevron.right").foregroundStyle(.secondary)
                                     }.contentShape(Rectangle())
                                 }.buttonStyle(.plain)
-                                if let platform = session.audio.current?.online?.platform {
+                                if session.audio.currentUsesNeteaseCloud {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        HStack {
+                                            Text("选择音质")
+                                            Spacer()
+                                            Text("云盘").foregroundStyle(.secondary)
+                                        }
+                                        .disabled(true)
+                                        Text("当前：" + session.audio.currentQualityDescription(.netease))
+                                            .font(.caption).foregroundStyle(.secondary)
+                                    }
+                                } else if let platform = session.audio.current?.online?.platform {
                                     AudioQualityControl(session: session, online: session.online, platform: platform, compact: true)
                                 } else {
                                     HStack {
@@ -551,21 +583,21 @@ struct LyricsPage<Controls: View>: View {
                                         .font(.caption)
                                 }
                                 #endif
-                            }.padding(SonoDesktopTokens.Spacing.s20).frame(width:320)
-                                .transaction { $0.animation = nil }
-                        }
+                            }
+                            .transaction { $0.animation = nil }
+                    }
+                    .padding(.top, top)
+                    .padding(.trailing, inset)
                 }
-                .environment(\.lyricsInk, ink)
-                .padding(.horizontal, SonoChromeMetrics.horizontalInset)
-                .padding(.top, SonoChromeMetrics.topInset)
-                .frame(width: size.width, alignment: .topLeading)
             }
+            .onChange(of: moreActions) { _, open in if open { settings = false } }
+            .onChange(of: track?.id) { _, _ in moreActions = false }
             .onChange(of: automaticFill ? textPlacement : nil, initial: true) { _, new in presentSlot(new) }
             .onChange(of: size.height, initial: true) { _, height in
                 bottomMetadataVisible = LyricsPageLayout.showsBottomMetadata(height: height, previouslyVisible: bottomMetadataVisible)
             }
             .onChange(of: narrow, initial: true) { _, value in wasStacked = value }
-            .onChange(of: track, initial: true) { _, value in artwork.loadTrack(value) }
+            .onChange(of: track) { _, value in artwork.loadTrack(value) }
             .onReceive(NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed)) { _ in artwork.loadTrack(track) }
         }
         .onAppear { lyrics.load(track,online:session.online) }
@@ -621,15 +653,33 @@ private struct LyricsChromeButtonStyle: ButtonStyle {
     }
 }
 
+private struct LyricsWindowPanel<Content: View>: View {
+    let width: CGFloat
+    let height: CGFloat
+    @ViewBuilder let content: () -> Content
+    @State private var contentHeight: CGFloat?
+
+    var body: some View {
+        ScrollView {
+            content()
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(SonoDesktopTokens.Spacing.s20)
+                .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { contentHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+        .frame(width: width, height: min(height, contentHeight ?? height))
+        .glass(radius: SonoDesktopTokens.Radius.large)
+    }
+}
+
 private struct LyricsPlaybackDock<Controls: View>: View {
     static var height: CGFloat { LyricsDockMetrics.height }
-    let isPlaying: Bool
     let pinned: Bool
     @Binding var collapsed: Bool
     let collapseProgress: CGFloat
     let controls: (Bool) -> Controls
     @State private var hovering = false
-    private var shouldAutoHide: Bool { isPlaying && !hovering && !pinned }
+    private var shouldCollapse: Bool { !hovering && !pinned }
 
     var body: some View {
         ZStack(alignment:.top) {
@@ -640,11 +690,9 @@ private struct LyricsPlaybackDock<Controls: View>: View {
         }
             .frame(height:Self.height)
             .contentShape(Rectangle())
-            .task(id:shouldAutoHide) {
-                guard shouldAutoHide else { collapsed = false; return }
-                // SwiftUI cancels the pending hide on hover, pause, a pinned
-                // interaction or when the lyrics page leaves the hierarchy.
-                do { try await Task.sleep(for:.seconds(3)) }
+            .task(id: shouldCollapse) {
+                guard shouldCollapse else { collapsed = false; return }
+                do { try await Task.sleep(for: .seconds(2)) }
                 catch { return }
                 collapsed = true
             }

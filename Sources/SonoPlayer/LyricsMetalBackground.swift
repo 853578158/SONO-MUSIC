@@ -10,6 +10,7 @@ struct LyricsMetalBackground:NSViewRepresentable {
     let textureStyle: LyricsTextureStyle
     let darkWebBackground: Bool
     let backgroundCanStart: Bool
+    let showPreparedBackground: Bool
     let appearanceRendered: (Float) -> Void
 
     func makeCoordinator() -> Renderer { Renderer() }
@@ -28,6 +29,7 @@ struct LyricsMetalBackground:NSViewRepresentable {
         renderer.audio = audio; renderer.reduced = reduced; renderer.contrast = contrast; renderer.musicMotion = musicMotion
         renderer.backgroundDynamic = backgroundDynamic
         renderer.artworkRect = artworkRect; renderer.feather = feather
+        renderer.showPreparedBackground = showPreparedBackground
         renderer.backgroundCanStart = backgroundCanStart
         renderer.appearanceRendered = appearanceRendered
         renderer.update(analysis, paletteStyle: paletteStyle, lightTextureStyle: textureStyle, darkWebBackground: darkWebBackground)
@@ -38,6 +40,7 @@ struct LyricsMetalBackground:NSViewRepresentable {
         (view as? LyricsBackgroundSurface)?.stop()
     }
     @MainActor final class Renderer:NSObject,MTKViewDelegate {
+        var showPreparedBackground = false
         var backgroundCanStart = false
         private var waitingForEntrance = false
         struct Vertex { var uv:SIMD2<Float>; var from:SIMD2<Float>; var to:SIMD2<Float> }
@@ -283,7 +286,7 @@ struct LyricsMetalBackground:NSViewRepresentable {
                 if transition < 1, let snapshot = texture(device,128,128), let blit = command.makeBlitCommandEncoder() {
                     blit.copy(from:mixed,to:snapshot); blit.endEncoding(); source = snapshot
                 } else { source = destination }
-                destination = pending; self.pending = nil; mixedTransition = nil; fromProfile = profile; targetProfile = pendingProfile ?? profile; pendingProfile = nil; transition = changesCoverOwner ? 1 : 0
+                destination = pending; self.pending = nil; mixedTransition = nil; fromProfile = profile; targetProfile = pendingProfile ?? profile; pendingProfile = nil; transition = changesCoverOwner || showPreparedBackground ? 1 : 0
                 flow = pendingFlow ?? flow; pendingFlow = nil
             }
             guard let source, let destination else { return }
@@ -321,7 +324,7 @@ struct LyricsMetalBackground:NSViewRepresentable {
             if let textureArtwork, let textureBackdrop {
                 guard textureBackdrop.encode(command,artwork:textureArtwork,style:textureStyle,
                     size:SIMD2(max(1,Int(view.bounds.width)),max(1,Int(view.bounds.height))),
-                    elapsed:elapsed,reduced:reduced,dynamic:backgroundDynamic, canFade:backgroundCanStart,uniforms:&uniforms,output:pass) else { return }
+                    elapsed:elapsed,reduced:reduced,dynamic:backgroundDynamic, canFade:backgroundCanStart, showInitialArtwork:showPreparedBackground, uniforms:&uniforms,output:pass) else { return }
             } else {
                 if mixedTransition != transition {
                     guard let first = command.makeRenderCommandEncoder(descriptor:offscreen(mixed)) else { return }

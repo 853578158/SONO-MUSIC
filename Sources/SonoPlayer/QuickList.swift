@@ -1,3 +1,4 @@
+import Combine
 import AppKit
 import SwiftUI
 
@@ -171,7 +172,8 @@ final class QuickListView: NSView, NSTableViewDataSource, NSTableViewDelegate {
         let contentWidth = width
         // Center the visible group: cover left edge through thumb right edge.
         // Invisible hit padding must not pull the music content to the left.
-        let originX = (bounds.width - width) / 2
+        let groupInset = fits ? 0 : SonoDesktopTokens.Spacing.s8 + safeGap + (hitWidth + QuickListScrollbarStyle.width) / 2
+        let originX = bounds.midX - (contentWidth + groupInset) / 2
         scroll.frame = NSRect(x: originX, y: top, width: contentWidth, height: viewportHeight)
         edgeMask.frame = scroll.bounds
         let edge = min(0.2, 24 / max(1,scroll.bounds.height))
@@ -416,7 +418,10 @@ private final class QuickListCell: NSTableCellView {
         cover.layer?.backgroundColor = SonoGeneratedColors.quickPlaceholder.sonoCGColor(in: effectiveAppearance)
         setHovered(play.alphaValue > 0)
     }
-    private var songID = ""
+    private var item: BrowseItem?
+    private var loadedURL: URL?
+    private var lookup: AlbumCoverRequest<ArtworkBitmap>?
+    private var observations = Set<AnyCancellable>()
     private var pressed: NSPoint?
     override var isFlipped: Bool { true }
     override init(frame: NSRect) {
@@ -433,8 +438,67 @@ private final class QuickListCell: NSTableCellView {
         setAccessibilityElement(true); setAccessibilityRole(.button)
     }
     required init?(coder: NSCoder) { fatalError() }
-    func dispose() { imageTask?.cancel(); imageTask = nil; BrowseArtworkStore.shared.cancel(token); token = nil }
-    override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); if window == nil { dispose() } }
+    func dispose() {
+        imageTask?.cancel()
+        imageTask = nil
+        BrowseArtworkStore.shared.cancel(token)
+        token = nil
+        lookup?.cancel()
+        lookup = nil
+        loadedURL = nil
+        observations.removeAll()
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window == nil { dispose() } else { bindArtwork() }
+    }
+
+    private func bindArtwork() {
+        dispose()
+        cover.image = nil
+        guard window != nil, let item else { return }
+        let selections = SelectedSongCovers.shared
+        if let song = item.song {
+            selections.changed.filter { $0 == song.id }.sink { [weak self] _ in
+                self?.loadThumbnail(selections.url(for: song.id, preferences: .current) ?? item.coverURL)
+            }.store(in: &observations)
+            NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed).sink { [weak self] _ in
+                self?.bindArtwork()
+            }.store(in: &observations)
+        }
+        let preferences = AlbumCoverPreferences.current
+        let selected = item.song.flatMap { selections.url(for: $0.id, preferences: preferences) }
+        loadThumbnail(selected ?? item.coverURL)
+        if selected == nil, preferences.archive, item.online != nil, AlbumCoverPreferences.lacksArtwork(item) {
+            let store = BrowseArtworkStore.shared
+            lookup = AlbumCoverRequest(item: item, pixels: 128, center: false, preferences: preferences,
+                load: { url, receive in store.request(url, pixels: 128, center: false, completion: receive) },
+                cancel: { store.cancel($0) }, receive: { _ in })
+        }
+    }
+
+    private func loadThumbnail(_ url: URL?) {
+        guard loadedURL != url else { return }
+        loadedURL = url
+        imageTask?.cancel()
+        BrowseArtworkStore.shared.cancel(token)
+        guard let url else { cover.image = nil; return }
+        let store = BrowseArtworkStore.shared
+        if let bitmap = store.availablePreview(url, presentation: nil) {
+            cover.image = NSImage(cgImage: bitmap.image, size: NSSize(width: 32, height: 32))
+            return
+        }
+        imageTask = Task { @MainActor [weak self] in
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
+            guard let self, loadedURL == url, window != nil else { return }
+            token = store.request(url, pixels: 128, center: false) { [weak self] bitmap in
+                guard let self, loadedURL == url, let bitmap else { return }
+                cover.image = NSImage(cgImage: bitmap.image, size: NSSize(width: 32, height: 32))
+            }
+        }
+    }
+
     func configure(_ entry: QuickListEntry, query: String = "", accent: NSColor, action: @escaping (Bool) -> Void) {
         self.action = action
         play.isHidden = entry.browseItem?.song == nil
@@ -456,30 +520,16 @@ private final class QuickListCell: NSTableCellView {
             field.attributedStringValue = value
         }
         setAccessibilityLabel(toolTip ?? "正在读取歌曲信息")
-        if songID != entry.id || cover.image == nil {
-            dispose(); songID = entry.id; cover.image = nil
-            if let url = entry.browseItem?.coverURL {
-                let id = entry.id
-                if let bitmap = BrowseArtworkStore.shared.availablePreview(url, presentation: nil) {
-                    cover.image = NSImage(cgImage: bitmap.image,size: NSSize(width:32,height:32))
-                } else {
-                    imageTask = Task { @MainActor [weak self] in
-                        do { try await Task.sleep(for: .milliseconds(120)) } catch { return }
-                        guard let self, songID == id, window != nil else { return }
-                        token = BrowseArtworkStore.shared.request(url, pixels: 128, center: false, visible: true) { [weak self] bitmap in
-                            guard let self, songID == id else { return }
-                            if let bitmap { cover.image = NSImage(cgImage: bitmap.image, size: NSSize(width: 32, height: 32)) }
-                        }
-                    }
-                }
-            }
+        if item != entry.browseItem {
+            item = entry.browseItem
+            bindArtwork()
         }
         setHovered(false)
     }
     override func layout() {
         super.layout()
         let side = SonoDesktopTokens.Cover.listCover
-        cover.frame = NSRect(x: 8, y: Self.contentTopInset + (Self.contentHeight - side) / 2, width: side, height: side)
+        cover.frame = NSRect(x: SonoDesktopTokens.Spacing.s8, y: Self.contentTopInset + (Self.contentHeight - side) / 2, width: side, height: side)
         play.frame = cover.frame
         play.layoutGlyph()
         title.frame = NSRect(x: 68, y: Self.contentTopInset, width: max(0,bounds.width-76), height: 28)

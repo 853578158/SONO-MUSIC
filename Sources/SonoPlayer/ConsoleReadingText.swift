@@ -13,6 +13,7 @@ struct ConsoleReadingText: View {
     var hoverColor: NSColor? = nil
     var clockwise = false
     var scrollsOnHover = true
+    var fillsWidth = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.colorScheme) private var colorScheme
     @Environment(\.colorSchemeContrast) private var colorSchemeContrast
@@ -24,7 +25,7 @@ struct ConsoleReadingText: View {
             Color.clear
             ConsoleTextSurface(clockwise: clockwise, text: text, size: size, weight: weight, color: color, colorScheme: appearance.colorScheme ?? colorScheme, colorSchemeContrast: colorSchemeContrast, measuredWidth: measuredWidth, reduceMotion: reduceMotion || !scrollsOnHover, action: action, highlightsOnHover: highlightsOnHover, hoverColor: hoverColor)
         }
-        .frame(maxWidth: clockwise ? nil : measuredWidth, alignment: .leading)
+        .frame(maxWidth: clockwise || fillsWidth ? nil : measuredWidth, alignment: .leading)
         .contentShape(Rectangle())
         .accessibilityRepresentation {
             if let action { Button(text, action: action) }
