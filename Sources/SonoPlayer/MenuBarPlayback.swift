@@ -32,7 +32,7 @@ final class MenuBarPlayback: NSObject {
         }
         guard NSApp.currentEvent?.type == .leftMouseUp, let window = sender.window else { content.reopen(); return }
         let point = content.convert(window.convertPoint(fromScreen: NSEvent.mouseLocation), from: nil)
-        if content.bounds.contains(point), point.x < content.logo.frame.minX {
+        if content.bounds.contains(point), point.x < content.logoFrame.minX {
             content.activate(atX: point.x)
         } else {
             content.reopen()
@@ -49,7 +49,8 @@ final class MenuBarPlayback: NSObject {
 private final class MenuBarPlaybackView: NSView {
     private let session: PlayerSession
     private let openWindow: () -> Void
-    let logo = NSImageView()
+    private let logo = SonoAssets.bitmap("sono-logo", pixels: 80)
+    var logoFrame: NSRect { NSRect(x: bounds.width - 23, y: (bounds.height - 20) / 2, width: 20, height: 20) }
     private let lyric = MenuBarLyricView()
     private let previous = NSButton()
     private let play = NSButton()
@@ -63,9 +64,6 @@ private final class MenuBarPlaybackView: NSView {
         self.session = session
         self.openWindow = openWindow
         super.init(frame: .zero)
-        logo.image = SonoAssets.image("sono-logo")
-        logo.imageScaling = .scaleProportionallyUpOrDown
-        addSubview(logo)
         addSubview(lyric)
         configure(previous, "上一曲", "backward.end.fill", #selector(goBack))
         configure(play, "播放", "play.fill", #selector(togglePlayback))
@@ -87,23 +85,30 @@ private final class MenuBarPlaybackView: NSView {
         button.setAccessibilityLabel(label)
         button.toolTip = label
         button.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
-        addSubview(button)
+        button.isHidden = true
     }
 
     override func layout() {
         super.layout()
         let width = bounds.width - 26
-        logo.frame = NSRect(x: width + 3, y: (bounds.height - 20) / 2, width: 20, height: 20)
-        lyric.frame = NSRect(x: 4, y: (bounds.height - 16) / 2, width: max(0, width - 8), height: 16)
-        for (index, button) in [previous, play, next].enumerated() {
+        let lyricFrame = NSRect(x: 4, y: (bounds.height - 16) / 2, width: max(0, width - 8), height: 16)
+        if lyric.frame != lyricFrame { lyric.frame = lyricFrame }
+        for (index, button) in [previous, play, next].enumerated() where button.superview === self {
             let step = width / 3
-            button.frame = NSRect(x: CGFloat(index) * step, y: 0, width: step, height: bounds.height)
+            let frame = NSRect(x: CGFloat(index) * step, y: 0, width: step, height: bounds.height)
+            if button.frame != frame { button.frame = frame }
+        }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if let logo, dirtyRect.intersects(logoFrame) {
+            NSGraphicsContext.current?.cgContext.draw(logo, in: logoFrame)
         }
     }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
-        if let hoverArea { removeTrackingArea(hoverArea) }
+        if let hoverArea, trackingAreas.contains(hoverArea) { return }
         let area = NSTrackingArea(rect: .zero, options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect], owner: self)
         addTrackingArea(area)
         hoverArea = area
@@ -114,18 +119,26 @@ private final class MenuBarPlaybackView: NSView {
 
     private func refresh() {
         let showControls = hovering || NSWorkspace.shared.isVoiceOverEnabled
-        lyric.isHidden = showControls
-        for button in [previous, play, next] { button.isHidden = !showControls }
-        previous.isEnabled = !session.history.isEmpty
-        next.isEnabled = !session.queue.isEmpty
+        if lyric.isHidden != showControls { lyric.isHidden = showControls }
+        for button in [previous, play, next] where button.isHidden == showControls {
+            if showControls { addSubview(button) } else { button.removeFromSuperview() }
+            button.isHidden = !showControls
+            needsLayout = true
+        }
+        let canGoBack = !session.history.isEmpty
+        let canGoForward = !session.queue.isEmpty
+        if previous.isEnabled != canGoBack { previous.isEnabled = canGoBack }
+        if next.isEnabled != canGoForward { next.isEnabled = canGoForward }
         let audio = session.audio
-        play.isEnabled = audio.current != nil || !session.queue.isEmpty || !session.tracks.isEmpty || audio.isLoading
+        let canPlay = audio.current != nil || canGoForward || !session.tracks.isEmpty || audio.isLoading
+        if play.isEnabled != canPlay { play.isEnabled = canPlay }
         let label = audio.isPlaying ? "暂停" : "播放"
-        play.setAccessibilityLabel(label)
-        play.toolTip = label
-        play.image = NSImage(systemSymbolName: audio.isPlaying ? "pause.fill" : "play.fill", accessibilityDescription: nil)
+        if play.toolTip != label {
+            play.setAccessibilityLabel(label)
+            play.toolTip = label
+            play.image = NSImage(systemSymbolName: audio.isPlaying ? "pause.fill" : "play.fill", accessibilityDescription: nil)
+        }
 
-        if !showControls { refreshLyric() }
         if audio.isPlaying && !showControls {
             if timer == nil {
                 let timer = Timer(timeInterval: 1.0 / 60, target: self, selector: #selector(refreshLyric), userInfo: nil, repeats: true)
@@ -136,14 +149,27 @@ private final class MenuBarPlaybackView: NSView {
             timer?.invalidate()
             timer = nil
         }
+        if !showControls { refreshLyric() }
     }
 
     @objc private func refreshLyric() {
         let audio = session.audio
         let time = audio.preciseTime()
-        let line = audio.isPlaying ? session.lyrics.menuBarLine(trackID: audio.current?.id, at: time) : nil
-        let text = audio.isPlaying ? (line.flatMap { $0.text.isEmpty ? nil : $0.text } ?? "...") : (audio.current?.title ?? session.displayedTrack?.title ?? "SONO MUSIC")
-        lyric.update(text: text, line: line, time: time)
+        let entry = audio.isPlaying ? session.lyrics.menuBarLine(trackID: audio.current?.id, at: time) : nil
+        let text = audio.isPlaying ? (entry.flatMap { $0.text.isEmpty ? nil : $0.text } ?? "...") : (audio.current?.title ?? session.displayedTrack?.title ?? "SONO MUSIC")
+        lyric.update(text: text, line: entry?.line, time: time)
+        if let timer {
+            if lyric.scrollsWithTime {
+                // A new long line may arrive while the timer is waiting for a static line to end.
+                if timer.fireDate.timeIntervalSinceNow > 1.0 / 60 {
+                    timer.fireDate = Date(timeIntervalSinceNow: 1.0 / 60)
+                }
+            } else if let next = session.lyrics.nextMenuBarBoundary(trackID: audio.current?.id, after: time) {
+                timer.fireDate = Date(timeIntervalSinceNow: max(1.0 / 60, next - time))
+            } else {
+                timer.fireDate = .distantFuture
+            }
+        }
     }
 
     // The native status button receives clicks across the complete item.
@@ -204,46 +230,79 @@ private final class MenuBarLyricView: NSView {
     ]
     private var text = ""
     private var shaped: CTLine?
+    private var fullWidth: CGFloat = 0
     private var lyricLine: LyricLine?
     private var time = 0.0
+    private var drawnX: CGFloat?
+    private var targetX: CGFloat = 0
 
     func update(text: String, line: LyricLine?, time: Double) {
-        if text != self.text {
+        let textChanged = text != self.text
+        if textChanged {
             self.text = text
-            shaped = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: Self.attributes))
+            let shaped = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: Self.attributes))
+            self.shaped = shaped
+            fullWidth = CTLineGetTypographicBounds(shaped, nil, nil, nil)
             setAccessibilityLabel(text)
         }
         lyricLine = line
         self.time = time
+        targetX = horizontalOrigin
+        if textChanged || targetX != drawnX {
+            needsDisplay = true
+        }
+    }
+
+    override func setFrameSize(_ newSize: NSSize) {
+        let sizeChanged = newSize != frame.size
+        super.setFrameSize(newSize)
+        if sizeChanged {
+            targetX = horizontalOrigin
+            needsDisplay = true
+        }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
+    }
+
+    var scrollsWithTime: Bool { lyricLine != nil && fullWidth > bounds.width }
+
+    private var horizontalOrigin: CGFloat {
+        if fullWidth <= bounds.width {
+            return (bounds.width - fullWidth) / 2
+        }
+        if let line = lyricLine, let shaped {
+            var focus = fullWidth * min(1, max(0, (time - line.start) / max(0.001, line.end - line.start)))
+            if line.words.contains(where: { $0.timed }) {
+                var index = 0
+                var active: (word: LyricWord, start: Int, end: Int)?
+                focus = 0
+                for word in line.words {
+                    let next = index + word.text.utf16.count
+                    if word.timed && time >= word.start {
+                        active = (word, index, next)
+                    }
+                    index = next
+                }
+                if let active {
+                    let start = CTLineGetOffsetForStringIndex(shaped, active.start, nil)
+                    let end = CTLineGetOffsetForStringIndex(shaped, active.end, nil)
+                    focus = start + (end - start) * LyricTiming.wordProgress(active.word, at: time)
+                }
+            }
+            return -min(fullWidth - bounds.width, max(0, focus - bounds.width * 0.4))
+        }
+        return 0
     }
 
     override func draw(_ dirtyRect: NSRect) {
         guard let shaped, let context = NSGraphicsContext.current?.cgContext, bounds.width > 0 else { return }
         var ascent: CGFloat = 0, descent: CGFloat = 0
-        let fullWidth = CTLineGetTypographicBounds(shaped, &ascent, &descent, nil)
-        let x: CGFloat
-        if fullWidth <= bounds.width {
-            x = (bounds.width - fullWidth) / 2
-        } else if let line = lyricLine {
-            var focus = fullWidth * min(1, max(0, (time - line.start) / max(0.001, line.end - line.start)))
-            if line.words.contains(where: { $0.timed }) {
-                var index = 0
-                focus = 0
-                for word in line.words {
-                    let next = index + word.text.utf16.count
-                    if word.timed && time >= word.start {
-                        let start = CTLineGetOffsetForStringIndex(shaped, index, nil)
-                        let end = CTLineGetOffsetForStringIndex(shaped, next, nil)
-                        focus = start + (end - start) * LyricTiming.wordProgress(word, at: time)
-                    }
-                    index = next
-                }
-            }
-            x = -min(fullWidth - bounds.width, max(0, focus - bounds.width * 0.4))
-        } else {
-            x = 0
-        }
+        CTLineGetTypographicBounds(shaped, &ascent, &descent, nil)
+        let x = targetX
+        drawnX = x
         let origin = CGPoint(x: x, y: (bounds.height - ascent - descent) / 2 + descent)
         let dark = effectiveAppearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
         context.saveGState()

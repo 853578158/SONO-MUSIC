@@ -456,6 +456,7 @@ struct QueueDragClockSurface: NSViewRepresentable {
 struct QueueDecorationSurface: NSViewRepresentable {
     @Environment(\.sonoTheme) private var theme
     let input: QueueInputCoordinator
+    let visible: Bool
     let divider: NSColor
     var selectionForeground: NSColor? = nil
     func makeNSView(context: Context) -> QueueDecorationView {
@@ -463,6 +464,7 @@ struct QueueDecorationSurface: NSViewRepresentable {
         return view
     }
     func updateNSView(_ view: QueueDecorationView, context: Context) {
+        view.drawerVisible = visible
         view.divider = divider
         view.accent = selectionForeground ?? theme.accent
         view.needsDisplay = true
@@ -481,6 +483,13 @@ final class QueueDecorationView: NSView {
     var divider = NSColor.separatorColor
     var accent = SonoTheme.pink.accent
     private var link: CADisplayLink?
+    var drawerVisible = false {
+        didSet {
+            guard drawerVisible != oldValue else { return }
+            link?.isPaused = !drawerVisible
+            if drawerVisible { refresh() }
+        }
+    }
     private var lastGeometry: [ObjectIdentifier: RowDecoration] = [:]
     private var geometry: [ObjectIdentifier: RowDecoration] = [:]
     override var isFlipped: Bool { true }
@@ -490,11 +499,13 @@ final class QueueDecorationView: NSView {
         link?.invalidate(); link = nil
         if window != nil {
             let next = displayLink(target: self, selector: #selector(refresh))
+            next.isPaused = !drawerVisible
             next.add(to: .main, forMode: .common); link = next
         }
     }
     @objc private func refresh() {
-        guard let input, !isHiddenOrHasHiddenAncestor else { return }
+        guard let input, let window, !window.isMiniaturized,
+              window.occlusionState.contains(.visible), !isHiddenOrHasHiddenAncestor else { return }
         geometry.removeAll(keepingCapacity: true)
         for (id, row) in input.rows where row.window === window && !row.isHiddenOrHasHiddenAncestor {
             let motion = row.driver?.motion

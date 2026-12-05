@@ -37,11 +37,13 @@ def tree(table, root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--process", action="append", required=True, help="label=PID")
-    parser.add_argument("--seconds", type=int, default=30, choices=range(1, 61))
+    parser.add_argument("--seconds", type=int, default=30)
     parser.add_argument("--interval", type=float, default=1.0, choices=[0.1, 0.25, 0.5, 1.0], help="Sampling interval in seconds; footprint probes add observer cost")
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--memory-probe", type=Path, help="Compiled scripts/process-memory.swift; records physical footprint separately from RSS")
     args = parser.parse_args()
+    if args.seconds < 1:
+        parser.error("--seconds must be positive")
     processes = {label: int(pid) for label, pid in (value.split("=", 1) for value in args.process)}
     rows = {label: [] for label in processes}
     start = time.monotonic()
@@ -55,14 +57,19 @@ def main():
                 raise RuntimeError("Measured process exited: " + label)
             footprints = []
             root_lifetime_peak = None
+            root_disk = {}
             if args.memory_probe:
                 for pid in sorted(selected):
                     probe = json.loads(subprocess.check_output([str(args.memory_probe.resolve()), str(pid)], text=True))
                     footprints.append(probe["physicalFootprintBytes"])
                     if pid == root:
+                        if "diskReadBytes" in probe and "diskWrittenBytes" in probe:
+                            root_disk = {"rootDiskReadBytes": probe["diskReadBytes"],
+                                         "rootDiskWrittenBytes": probe["diskWrittenBytes"]}
                         root_lifetime_peak = probe.get("lifetimePeakPhysicalFootprintBytes")
             rows[label].append({"rootLifetimePeakPhysicalFootprintMiB": root_lifetime_peak / (1024 * 1024) if root_lifetime_peak is not None else None, "physicalFootprintMiB": sum(footprints) / (1024 * 1024) if footprints else None, "seconds": time.monotonic() - start, "pids": sorted(selected),
                                 "rssMiB": sum(table[pid][1] for pid in selected) / 1024,
+                                **root_disk, "rootCPUSeconds": table[root][2],
                                 "cpuSeconds": sum(table[pid][2] for pid in selected)})
     result = {"metric": "process-tree RSS sum (shared pages counted); CPU from cumulative process time; 100% is one core",
               "samples": rows, "summary": {}}
@@ -73,6 +80,13 @@ def main():
             "peakRSSMiB": max(row["rssMiB"] for row in samples),
             "rssChangeMiB": last["rssMiB"] - first["rssMiB"],
             "meanCPUPercent": 100 * (last["cpuSeconds"] - first["cpuSeconds"]) / (last["seconds"] - first["seconds"])}
+        root_cpu = [
+            100 * (current["rootCPUSeconds"] - previous["rootCPUSeconds"])
+            / (current["seconds"] - previous["seconds"])
+            for previous, current in zip(samples, samples[1:])
+        ]
+        result["summary"][label]["peakRootCPUPercent"] = max(root_cpu)
+        result["summary"][label]["rootCPUIntervalsAtOrAbove25"] = sum(value >= 25 for value in root_cpu)
         footprints = [row["physicalFootprintMiB"] for row in samples if row["physicalFootprintMiB"] is not None]
         if footprints:
             result["summary"][label]["meanPhysicalFootprintMiB"] = statistics.mean(footprints)

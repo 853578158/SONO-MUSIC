@@ -255,7 +255,7 @@ struct QueueContent: View {
                 }
                 .overlay {
                     if draggingEntry == nil && landingEntry == nil {
-                        QueueDecorationSurface(input: input, divider: queueDivider, selectionForeground: lyricsPlaybackForeground)
+                        QueueDecorationSurface(input: input, visible: visible, divider: queueDivider, selectionForeground: lyricsPlaybackForeground)
                             .allowsHitTesting(false)
                     }
                 }

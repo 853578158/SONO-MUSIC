@@ -87,13 +87,19 @@ struct PlaybackPosition {
 enum PlaybackAttemptOutcome { case committed, failed(String), cancelled }
 
 @MainActor
+final class PlaybackProgressClock: ObservableObject {
+    @Published fileprivate(set) var elapsed = 0.0
+}
+
+@MainActor
 final class PlaybackController: ObservableObject {
     @Published private(set) var current: LocalTrack?
     @Published private(set) var isPlaying = false
     @Published private(set) var isLoading = false
     @Published private(set) var pendingID: String?
     @Published private(set) var failures: [String: String] = [:]
-    @Published private(set) var elapsed = 0.0
+    let progressClock = PlaybackProgressClock()
+    var elapsed: Double { progressClock.elapsed }
     @Published private(set) var duration = 0.0
     @Published var volume: Double = 0.65 { didSet { active?.player.volume = Float(volume) } }
     @Published var notice: String?
@@ -307,7 +313,7 @@ final class PlaybackController: ObservableObject {
         candidate = nil
         diagnosticHandles()
         current = handle.track
-        elapsed = max(0, handle.player.currentTime().seconds.isFinite ? handle.player.currentTime().seconds : 0)
+        progressClock.elapsed = max(0, handle.player.currentTime().seconds.isFinite ? handle.player.currentTime().seconds : 0)
         interruptedPosition[handle.track.id] = nil
         let value = handle.player.currentItem?.duration.seconds ?? 0
         duration = handle.playableDuration(value.isFinite && value > 0 ? value : handle.track.duration)
@@ -335,7 +341,7 @@ final class PlaybackController: ObservableObject {
         periodicObserver = handle.player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.25, preferredTimescale: 600), queue: .main) { [weak self, weak handle] time in
             MainActor.assumeIsolated {
                 guard let self, let handle, self.active === handle else { return }
-                if self.position.pending == nil && time.seconds.isFinite { self.elapsed = min(self.duration, max(0, time.seconds)) }
+                if self.position.pending == nil && time.seconds.isFinite { self.progressClock.elapsed = min(self.duration, max(0, time.seconds)) }
                 let length = handle.playableDuration(handle.player.currentItem?.duration.seconds ?? 0)
                 if length.isFinite && length > 0 && self.duration != length { self.duration = length }
             }
@@ -435,13 +441,15 @@ final class PlaybackController: ObservableObject {
         let token = position.begin(value,play:play)
         active.player.cancelPendingPrerolls()
         active.player.currentItem?.cancelPendingSeeks()
-        elapsed = value
+        objectWillChange.send()
+        progressClock.elapsed = value
         active.player.seek(to:CMTime(seconds:value,preferredTimescale:600),toleranceBefore:.zero,toleranceAfter:.zero) { [weak self, weak active] finished in
             Task { @MainActor in
                 guard let self, let active, self.active === active,
                       let request = self.position.finish(token) else { return }
                 if finished {
-                    self.elapsed = request.target
+                    self.objectWillChange.send()
+                    self.progressClock.elapsed = request.target
                     if request.play { active.player.play() }
                 }
             }
@@ -469,5 +477,5 @@ final class PlaybackController: ObservableObject {
         return (value.isFinite ? value : elapsed) + offset
     }
     func shutdown() { stopCurrent() }
-    func stopCurrent() { cancelPrewarm(); cancelCandidate(); detachActive(); current = nil; isPlaying = false; elapsed = 0; duration = 0 }
+    func stopCurrent() { cancelPrewarm(); cancelCandidate(); detachActive(); current = nil; isPlaying = false; progressClock.elapsed = 0; duration = 0 }
 }

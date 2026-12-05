@@ -17,6 +17,17 @@ func lyricsParsingTests() throws {
         try check(menuTiming.menuBarLineIndex(at: time, lines: menuLines) == expected)
     }
 
+    let overlapping = [
+        LyricLine(start: 1, end: 8, words: [], background: true),
+        LyricLine(start: 3, end: 4, words: []),
+        LyricLine(start: 2, end: 5, words: []),
+        LyricLine(start: 0, end: 6, words: [], background: true)
+    ]
+    let overlapTiming = LyricTiming(lines: overlapping)
+    for (time, expected) in [(0, 3), (1, 0), (2, 2), (3, 1), (4, 2), (5, 0), (6, 0)] {
+        try check(overlapTiming.menuBarLineIndex(at: Double(time), lines: overlapping) == expected)
+    }
+
     // Original lyrics encrypted using pinned LDDC's Python core.
     let qrcVectors = [
         ("d6a2be95d6447372feb48b981074ab7c4d9c0e2dd72ce65eca8cbd6bfb78f706a6fc4e4ad426493247461c49b0c34488b38dd3c125619fcada4f3bf20361faf5", "[1000,800]星(1000,400) A!(1400,400)\n[2000,400]光(2000,400)\n[3000,500]到站(3000,500)"),

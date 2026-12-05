@@ -84,6 +84,7 @@ struct NativeLyricsView: NSViewRepresentable {
     private var document = LyricDocument(), revision:UInt64?, status = ""
     private weak var audio:PlaybackController?
     private var rows:[Row] = [], visibleRows:[Int:RowLayers] = [:]
+    private var appliedEdgeFraction: CGFloat?
     private var lyricTiming = LyricTiming(lines: [])
     private func lowerBound(_ count:Int,_ predicate:(Int)->Bool) -> Int {
         var low = 0, high = count
@@ -401,7 +402,10 @@ struct NativeLyricsView: NSViewRepresentable {
             else if dt > 0 { velocity += ((target-offset)*100-velocity*18)*dt; offset = clamp(offset+velocity*dt) }
         }
         CATransaction.begin(); CATransaction.setDisableActions(true)
-        content.setAffineTransform(CGAffineTransform(translationX:0,y:-offset))
+        let translation = CGAffineTransform(translationX:0,y:-offset)
+        if content.affineTransform() != translation {
+            content.setAffineTransform(translation)
+        }
         let viewport = CGRect(x:0,y:offset-150,width:bounds.width,height:bounds.height+300)
         let visibleStart = lowerBound(rows.count) { rows[$0].frame.maxY+gapShift($0) >= viewport.minY }
         let visibleEnd = lowerBound(rows.count) { rows[$0].frame.minY+gapShift($0) > viewport.maxY }
@@ -432,11 +436,13 @@ struct NativeLyricsView: NSViewRepresentable {
             }
             // Always position the row from its layout frame. Writing a frame to
             // a translated layer during a dock resize baked the gap into its origin.
-            rendering.layer.frame = row.frame.offsetBy(dx: 0, dy: offset + rowShift(id))
+            let frame = row.frame.offsetBy(dx: 0, dy: offset + rowShift(id))
+            if rendering.layer.frame != frame { rendering.layer.frame = frame }
             for line in rendering.lines {
                 let slack = max(0, bounds.width - line.width)
                 let alignment = row.right ? 1 - centering / 2 : centering / 2
-                line.layer.setAffineTransform(CGAffineTransform(translationX: slack * alignment, y: 0))
+                let transform = CGAffineTransform(translationX: slack * alignment, y: 0)
+                if line.layer.affineTransform() != transform { line.layer.setAffineTransform(transform) }
             }
             rowsMoving = rowsMoving || rendering.motion.isMoving
             let blur:CGFloat = selected || hovered || isStatic || contrast || manualUntil > now ? 0 : min(CGFloat(inactiveIndex+3),4)
@@ -463,14 +469,7 @@ struct NativeLyricsView: NSViewRepresentable {
             // On a word-timed row, hover reveals the text by removing its blur.
             // Only the timed mask may give the main text the sung color.
             let hoverColor = hovered && !row.lyric.words.contains(where: { $0.timed })
-            for (index,cluster) in rendering.clusters.enumerated() {
-                if discontinuity {
-                    cluster.layer.removeAllAnimations(); cluster.lit.removeAllAnimations()
-                    cluster.layer.transform = CATransform3DIdentity
-                    cluster.lit.transform = CATransform3DIdentity
-                    cluster.emphasized = false; cluster.lifted = false
-                }
-                let auxiliary = index >= mainCount
+            func rowColor(auxiliary: Bool) -> NSColor {
                 // Both foreground scenes use the same state hierarchy and independent references.
                 let candidate: NSColor = ink.light
                     ? (isStatic ? SonoGeneratedColors.lyricLightStatic
@@ -481,8 +480,20 @@ struct NativeLyricsView: NSViewRepresentable {
                     : hoverColor ? (auxiliary ? SonoGeneratedColors.lyricAuxHover : SonoGeneratedColors.lyricDarkHover)
                     : auxiliary ? (selected ? SonoGeneratedColors.lyricAuxSelected : SonoGeneratedColors.lyricAuxIdle)
                     : (selected ? SonoGeneratedColors.lyricDarkSelected : SonoGeneratedColors.lyricDarkIdle)
-                let baseColor = candidate.usingColorSpace(.sRGB)!
-                let highlight = (ink.light ? SonoGeneratedColors.lyricLightHighlight : SonoGeneratedColors.lyricHighlight).usingColorSpace(.sRGB)!
+                return candidate.usingColorSpace(.sRGB)!
+            }
+            let mainColor = rowColor(auxiliary: false)
+            let auxiliaryColor = rendering.clusters.count > mainCount ? rowColor(auxiliary: true) : mainColor
+            let highlight = (ink.light ? SonoGeneratedColors.lyricLightHighlight : SonoGeneratedColors.lyricHighlight).usingColorSpace(.sRGB)!
+            for (index,cluster) in rendering.clusters.enumerated() {
+                if discontinuity {
+                    cluster.layer.removeAllAnimations(); cluster.lit.removeAllAnimations()
+                    cluster.layer.transform = CATransform3DIdentity
+                    cluster.lit.transform = CATransform3DIdentity
+                    cluster.emphasized = false; cluster.lifted = false
+                }
+                let auxiliary = index >= mainCount
+                let baseColor = auxiliary ? auxiliaryColor : mainColor
                 if cluster.baseColor != baseColor {
                     cluster.baseColor = baseColor
                     cluster.base.contents = LyricsTypesetter.image(cluster.geometry, scale: layoutScale, color: baseColor.withAlphaComponent(1))
@@ -497,13 +508,15 @@ struct NativeLyricsView: NSViewRepresentable {
                 if cluster.lit.opacity != litOpacity { cluster.lit.opacity = litOpacity }
                 for (pieceIndex,piece) in cluster.geometry.coverage.enumerated() {
                     let p = piece.progress(at:time,active:selected)
-                    guard discontinuity || cluster.progress[pieceIndex] != p else { continue }
+                    let previous = cluster.progress[pieceIndex]
+                    guard discontinuity || previous != p else { continue }
                     cluster.progress[pieceIndex] = p
                     let mask = cluster.masks[pieceIndex]
-                    mask.opacity = p <= 0 ? 0 : 1
-                    if p >= 1 { mask.colors = Self.solidColors }
-                    else {
-                        mask.colors = cluster.geometry.rtl ? LyricsCanvas.rtlColors : LyricsCanvas.ltrColors
+                    if previous < 0 || (previous > 0) != (p > 0) { mask.opacity = p > 0 ? 1 : 0 }
+                    if (previous >= 1) != (p >= 1) {
+                        mask.colors = p >= 1 ? Self.solidColors : (cluster.geometry.rtl ? Self.rtlColors : Self.ltrColors)
+                    }
+                    if p > 0 && p < 1 {
                         let edge = (cluster.geometry.rtl ? piece.end-(piece.end-piece.start)*p : piece.start+(piece.end-piece.start)*p)-mask.frame.minX
                         let a = max(0,min(1,(edge-15)/mask.bounds.width)), b = max(a,min(1,(edge+15)/mask.bounds.width))
                         mask.locations = [NSNumber(value:Double(a)),NSNumber(value:Double(b))]
@@ -538,8 +551,13 @@ struct NativeLyricsView: NSViewRepresentable {
         let normalEdge = LyricsTimeline.edgeLength(height:bounds.height,manual:manualUntil > now)
         let centeredEdge = max(6, (bounds.height - LyricsTimeline.compactViewportHeight) / 2 + 6)
         let edge = LyricsPageLayout.blend(normalEdge, min(normalEdge, bounds.height / 4, centeredEdge), centering)
-        edgeMask.locations = [0,NSNumber(value:Double(edge/max(1,bounds.height))),NSNumber(value:Double(1-edge/max(1,bounds.height))),1]
-        resume.isHidden = manualUntil == 0 || isStatic
+        let edgeFraction = edge / max(1, bounds.height)
+        if appliedEdgeFraction != edgeFraction {
+            edgeMask.locations = [0,NSNumber(value:Double(edgeFraction)),NSNumber(value:Double(1-edgeFraction)),1]
+            appliedEdgeFraction = edgeFraction
+        }
+        let hideResume = manualUntil == 0 || isStatic
+        if resume.isHidden != hideResume { resume.isHidden = hideResume }
         updateDots(gap:gap,next:next,time:time,playing:audio.isPlaying,reset:discontinuity)
         CATransaction.commit()
         if settlingLayout && !layoutMoving && abs(target-offset) < 0.05 && abs(velocity) < 0.05 && !rowsMoving {
@@ -593,12 +611,18 @@ struct NativeLyricsView: NSViewRepresentable {
         let edges = interludeEdges(next: next, height: height)
         return (edges.top + edges.bottom) / 2
     }
+    private var dotsWereInInterlude = false
+
     private func updateDots(gap:LyricsTimeline.Gap?,next:Int?,time:Double,playing:Bool,reset:Bool) {
         guard let gap, let next else {
-            dots.isHidden = true
-            for dot in dotLayers { dot.removeAllAnimations(); dot.setValue(nil,forKey:"phase"); dot.setValue(nil,forKey:"exiting"); dot.transform = CATransform3DIdentity }
+            if !dots.isHidden { dots.isHidden = true }
+            if dotsWereInInterlude {
+                dotsWereInInterlude = false
+                for dot in dotLayers { dot.removeAllAnimations(); dot.setValue(nil,forKey:"phase"); dot.setValue(nil,forKey:"exiting"); dot.transform = CATransform3DIdentity }
+            }
             return
         }
+        dotsWereInInterlude = true
         let edges = interludeEdges(next: next, height: gapHeight)
         let nextScroll = rowScroll(next)
         let previousScroll = next > 0 ? rowScroll(next - 1) : nextScroll

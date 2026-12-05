@@ -142,13 +142,17 @@ struct SourcePlaylistArtwork: View {
     let url: URL?
     var size: CGFloat = SonoDesktopTokens.Cover.navigation
 
-    var body: some View {
-        AsyncImage(url: url.map { url in
+    static func thumbnailURL(_ url: URL?) -> URL? {
+        url.map { url in
             var parts = URLComponents(url: url, resolvingAgainstBaseURL: false)
             let items = (parts?.queryItems ?? []).filter { $0.name != "param" }
             parts?.queryItems = items + [URLQueryItem(name: "param", value: "80y80")]
             return parts?.url ?? url
-        }) { image in
+        }
+    }
+
+    var body: some View {
+        AsyncImage(url: Self.thumbnailURL(url)) { image in
             image.resizable().scaledToFill()
         } placeholder: {
             if let fallback = SonoAssets.image("local-default") {

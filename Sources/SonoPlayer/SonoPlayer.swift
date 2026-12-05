@@ -35,28 +35,50 @@ struct Cover: View {
     }
 }
 
-private struct ConsoleCover: View {
+private struct RotatingConsoleCover: View {
     let track: LocalTrack?
     let size: CGFloat
     @Environment(\.displayScale) private var displayScale
     @Environment(\.sonoWindowContentVisible) private var visible
+    let playing: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @State private var elapsed = 0.0
+    @State private var started: CFTimeInterval?
     @State private var request: AlbumCoverRequest<ArtworkBitmap>?
     @State private var replacement: CGImage?
 
     var body: some View {
         Group {
             if let replacement {
-                Image(decorative: replacement, scale: displayScale).resizable().scaledToFill()
+                artwork(Image(decorative: replacement, scale: displayScale))
             } else if let image = ArtworkCache.shared.image(track?.coverURL) {
-                Image(nsImage: image).resizable().scaledToFill()
+                artwork(Image(nsImage: image))
             } else {
-                SourcePlaylistArtwork(url: track?.coverURL, size: size)
+                AsyncImage(url: SourcePlaylistArtwork.thumbnailURL(track?.coverURL)) { image in
+                    artwork(image)
+                } placeholder: {
+                    if let fallback = SonoAssets.image("local-default") { artwork(Image(nsImage: fallback)) }
+                }
             }
+        }
+        .onChange(of: playing && visible && !reduced, initial: true) { _, moving in
+            let now = CACurrentMediaTime()
+            if let started { elapsed += now - started }
+            started = moving ? now : nil
+        }
+        .onDisappear {
+            if let started { elapsed += CACurrentMediaTime() - started }
+            started = nil
         }
         .onChange(of: track, initial: true) { refresh() }
         .onChange(of: visible) { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: AlbumCoverPreferences.changed)) { _ in refresh() }
         .onDisappear { reset() }
+    }
+
+    private func artwork(_ image: Image) -> some View {
+        ConsoleCoverBitmap(image: image, size: size, scale: displayScale, elapsed: elapsed, started: started)
+            .frame(width: size, height: size)
     }
 
     private func reset() {
@@ -77,29 +99,78 @@ private struct ConsoleCover: View {
     }
 }
 
-private struct ConsoleArtworkRotation: ViewModifier {
-    let playing: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.sonoWindowContentVisible) private var windowContentVisible
-    @State private var elapsed: TimeInterval = 0
-    @State private var started: Date?
-    private var rotating: Bool { playing && !reduceMotion && windowContentVisible }
+private struct ConsoleCoverBitmap: NSViewRepresentable {
+    let image: Image
+    let size: CGFloat
+    let scale: CGFloat
+    let elapsed: Double
+    let started: CFTimeInterval?
 
-    func body(content: Content) -> some View {
-        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !rotating)) { timeline in
-            let seconds = elapsed + (started.map { timeline.date.timeIntervalSince($0) } ?? 0)
-            content.rotationEffect(.degrees(seconds.truncatingRemainder(dividingBy: 30) * 12))
+    func makeNSView(context: Context) -> BitmapView { BitmapView(frame: .zero) }
+    func updateNSView(_ view: BitmapView, context: Context) {
+        if view.image != image || view.size != size || view.scale != scale {
+            let renderer = ImageRenderer(content: image.resizable().scaledToFill()
+                .frame(width: size, height: size).clipped())
+            renderer.scale = scale
+            if let bitmap = renderer.cgImage {
+                view.disc.contents = bitmap
+                view.disc.contentsScale = scale
+                view.image = image
+                view.size = size
+                view.scale = scale
+            }
         }
-        .onChange(of: rotating, initial: true) { _, active in
-            let now = Date()
-            if let started { elapsed += now.timeIntervalSince(started) }
-            started = active ? now : nil
+        view.updateRotation(elapsed: elapsed, started: started)
+    }
+
+    final class BitmapView: NSView {
+        let disc = CALayer()
+        var image: Image?
+        var size: CGFloat = 0
+        var scale: CGFloat = 0
+        private var start: CFTimeInterval?
+        private var elapsed = 0.0
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            disc.masksToBounds = true
+            layer?.addSublayer(disc)
+            setAccessibilityElement(false)
         }
-        .onDisappear {
-            if let started { elapsed += Date().timeIntervalSince(started) }
-            started = nil
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func layout() {
+            super.layout()
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            disc.bounds = CGRect(origin: .zero, size: bounds.size)
+            disc.position = CGPoint(x: bounds.midX, y: bounds.midY)
+            disc.cornerRadius = min(bounds.width, bounds.height) / 2
+            CATransaction.commit()
         }
-        .onAppear { if rotating && started == nil { started = Date() } }
+        func updateRotation(elapsed: Double, started: CFTimeInterval?) {
+            guard start != started || self.elapsed != elapsed else { return }
+            start = started
+            self.elapsed = elapsed
+            let turn = -2 * Double.pi
+            let phase = elapsed.truncatingRemainder(dividingBy: 30) * turn / 30
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            disc.setValue(phase, forKeyPath: "transform.rotation.z")
+            disc.removeAnimation(forKey: "coverSpin")
+            if let started {
+                let spin = CABasicAnimation(keyPath: "transform.rotation.z")
+                spin.fromValue = phase
+                spin.toValue = phase + turn
+                spin.duration = 30
+                spin.beginTime = disc.convertTime(started, from: nil)
+                spin.repeatCount = .infinity
+                spin.timingFunction = CAMediaTimingFunction(name: .linear)
+                disc.add(spin, forKey: "coverSpin")
+            }
+            CATransaction.commit()
+        }
     }
 }
 
@@ -161,6 +232,8 @@ private struct PlaybackProgress: View {
     @Environment(\.lyricsInk) private var ink
     @Environment(\.colorScheme) private var colorScheme
     @ObservedObject var audio: PlaybackController
+    @Environment(\.sonoWindowContentVisible) private var windowVisible
+    @State private var displayedTime: Double?
     @ObservedObject var chorus: ChorusState
     let scale: CGFloat
     var targeting = false
@@ -177,7 +250,7 @@ private struct PlaybackProgress: View {
     @GestureState private var dragMoved = false
     @State private var hoverReady = false
     private var duration: Double { targeting ? 0 : audio.duration }
-    private var elapsed: Double { targeting ? 0 : audio.elapsed }
+    private var elapsed: Double { targeting ? 0 : (displayedTime ?? audio.elapsed) }
     private var enabled: Bool { audio.current != nil && !targeting && duration > 0 }
     var body: some View {
         GeometryReader { geometry in
@@ -318,6 +391,10 @@ private struct PlaybackProgress: View {
             }
             .animation(reduceMotion || dragging ? nil : .easeInOut(duration: 0.18), value: expanded)
         }
+            .onReceive(windowVisible ? audio.progressClock.$elapsed.eraseToAnyPublisher()
+                                   : Empty<Double, Never>().eraseToAnyPublisher()) { time in
+                if displayedTime != time { displayedTime = time }
+            }
             .onChange(of: audio.current?.id) { _, _ in
                 if dragging { draggingChanged(false) }
                 dragging = false; pointer = nil; hoverReady = false
@@ -601,6 +678,7 @@ struct SonoScene: View {
                 }
                 if !browser.quickListOpen {
                 homeConsole(scale: scale, horizontalAllowance: (geometry.size.width - consoleWidth) / 2).frame(width: consoleWidth, height: consoleHeight)
+                    .environment(\.sonoWindowContentVisible, session.windowContentVisible && !lyricsSettled)
                     .position(x: geometry.size.width / 2, y: metrics.consoleTop + consoleHeight / 2)
                 }
                 }
@@ -1470,9 +1548,9 @@ struct SonoScene: View {
                 Button {
                     session.closeLyrics(); session.locatePlaying()
                 } label: {
-                    ConsoleCover(track: track, size: SonoDesktopTokens.Cover.console * scale)
+                    RotatingConsoleCover(track: track, size: SonoDesktopTokens.Cover.console * scale,
+                                         playing: session.audio.isPlaying && !loading)
                     .frame(width: SonoDesktopTokens.Cover.console * scale, height: SonoDesktopTokens.Cover.console * scale).clipShape(Circle())
-                    .modifier(ConsoleArtworkRotation(playing: session.audio.isPlaying && !loading))
                     .contentShape(Circle())
                 }.buttonStyle(ConsoleButtonStyle()).disabled(!details)
                     .help(track?.title ?? "选择一首音乐")
@@ -2190,6 +2268,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         window.contentView = NSHostingView(rootView: SonoScene(session: session, browser: window.browser, online: session.online))
         window.isReleasedWhenClosed = false; window.center(); window.makeKeyAndOrderFront(nil)
         self.window = window; session.restore(); session.online.restore()
+        if Bundle.main.bundleIdentifier == "app.sono.native.sandbox",
+           CommandLine.arguments.contains("--sample-playback-state") {
+            let timer = Timer(timeInterval: 1, repeats: true) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, let window = self.window else { return }
+                    let audio = self.session.audio
+                    let sample: [String: Any] = [
+                        "timestamp": Date().timeIntervalSince1970,
+                        "platform": audio.current?.online?.platform.rawValue ?? "local",
+                        "track": audio.current?.id ?? "",
+                        "position": audio.preciseTime(),
+                        "playing": audio.isPlaying,
+                        "page": self.session.lyricsOpen ? "lyrics" : (window.browser.layout == .wall ? "wall" : "carousel"),
+                        "miniaturized": window.isMiniaturized,
+                        "visible": window.occlusionState.contains(.visible)
+                    ]
+                    if let data = try? JSONSerialization.data(withJSONObject: sample) {
+                        FileHandle.standardOutput.write(data + Data([10]))
+                    }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+        }
         systemMedia = SystemMedia(session: session)
         SonoUpdater.shared.start()
         installMenu()

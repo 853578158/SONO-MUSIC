@@ -337,10 +337,16 @@ final class ArtworkLoadOperation: Operation, @unchecked Sendable {
             BrowseDiagnostics.shared.end("artwork.sourceOpen", readStart)
             guard !isCancelled else { return nil }
             guard let source else { BrowseDiagnostics.shared.count("artwork.invalidImageSource"); return nil }
-            let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-            trace("responseImage", fields: ["width": String(properties?[kCGImagePropertyPixelWidth] as? Int ?? 0),
-                "height": String(properties?[kCGImagePropertyPixelHeight] as? Int ?? 0),
-                "format": CGImageSourceGetType(source).map { $0 as String } ?? "unavailable", "orientation": String(properties?[kCGImagePropertyOrientation] as? Int ?? 1), "bytes": data.map { String($0.count) } ?? "unavailable"])
+            if diagnosticID != nil {
+                let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+                trace("responseImage", fields: [
+                    "width": String(properties?[kCGImagePropertyPixelWidth] as? Int ?? 0),
+                    "height": String(properties?[kCGImagePropertyPixelHeight] as? Int ?? 0),
+                    "format": CGImageSourceGetType(source).map { $0 as String } ?? "unavailable",
+                    "orientation": String(properties?[kCGImagePropertyOrientation] as? Int ?? 1),
+                    "bytes": data.map { String($0.count) } ?? "unavailable"
+                ])
+            }
             let decodeStart = BrowseDiagnostics.shared.start()
             defer { BrowseDiagnostics.shared.end("artwork.thumbnailDecode", decodeStart) }
             guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true, kCGImageSourceThumbnailMaxPixelSize: decodedStagePixels, kCGImageSourceShouldCacheImmediately: true] as CFDictionary) else { BrowseDiagnostics.shared.count("artwork.thumbnailFailure"); return nil }

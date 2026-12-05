@@ -191,13 +191,25 @@ actor CommunityLyrics {
         didSet {
             documentRevision &+= 1
             timing = LyricTiming(lines: document.lines)
+            menuBarText = nil
         }
     }
     private var timing = LyricTiming(lines: [])
+    private var menuBarText: (index: Int, text: String)?
 
-    func menuBarLine(trackID currentTrackID: String?, at time: Double) -> LyricLine? {
-        guard let currentTrackID, currentTrackID == trackID else { return nil }
-        return timing.menuBarLineIndex(at: time, lines: document.lines).map { document.lines[$0] }
+    func nextMenuBarBoundary(trackID currentID: String?, after time: Double) -> Double? {
+        guard currentID != nil, currentID == trackID else { return nil }
+        return timing.nextBoundary(after: time)
+    }
+
+    func menuBarLine(trackID currentTrackID: String?, at time: Double) -> (line: LyricLine, text: String)? {
+        guard let currentTrackID, currentTrackID == trackID,
+              let index = timing.menuBarLineIndex(at: time, lines: document.lines) else { return nil }
+        let line = document.lines[index]
+        if let cached = menuBarText, cached.index == index { return (line, cached.text) }
+        let text = line.text
+        menuBarText = (index, text)
+        return (line, text)
     }
     private(set) var documentRevision: UInt64 = 0; @Published var status = ""; @Published var source = ""; @Published var error: String?
     let community = CommunityLyrics.shared

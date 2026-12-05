@@ -116,9 +116,14 @@ final class OnlineSession: ObservableObject {
     func refreshQQAccounts() {
         do {
             qqAccounts = try QQLoginClient.credentials.loadSaved().accounts
-            savedAccounts = try credentials.loadSaved().accounts
+        } catch {
+            qqAccountNotice = "无法读取已保存的 QQ 音乐账号。\(error.localizedDescription)"
         }
-        catch { qqAccountNotice = error.localizedDescription }
+        do {
+            savedAccounts = try credentials.loadSaved().accounts
+        } catch {
+            notice = "无法读取已保存的网易云音乐账号。\(error.localizedDescription)"
+        }
     }
 
     func savedAccountAvatar(_ id: String, platform: OnlinePlatform) async throws -> URL? {

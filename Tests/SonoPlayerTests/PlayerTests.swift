@@ -1001,10 +1001,12 @@ func systemMediaIntegration() async throws {
     var browserInvalidations = 0
     var progressTicks = 0
     let sessionToken = session.objectWillChange.sink { browserInvalidations += 1 }
-    let audioToken = session.audio.$elapsed.dropFirst().sink { _ in progressTicks += 1 }
+    var audioInvalidations = 0
+    let playbackToken = session.audio.objectWillChange.sink { audioInvalidations += 1 }
+    let audioToken = session.audio.progressClock.$elapsed.dropFirst().sink { _ in progressTicks += 1 }
     try await Task.sleep(for: .seconds(1))
-    sessionToken.cancel(); audioToken.cancel()
-    try check(progressTicks >= 2 && browserInvalidations == 0)
+    sessionToken.cancel(); audioToken.cancel(); playbackToken.cancel()
+    try check(progressTicks >= 2 && browserInvalidations == 0 && audioInvalidations == 0)
     try check(session.audio.isPlaying && !session.audio.isLoading)
     session.setPlayback(false); session.setPlayback(false); bridge.refresh()
     try check(!session.audio.isPlaying && center.playbackState == .paused)

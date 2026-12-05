@@ -15,5 +15,7 @@ guard status == 0 else {
 }
 let result: [String: UInt64] = ["pid": UInt64(pid), "residentBytes": usage.ri_resident_size,
                               "physicalFootprintBytes": usage.ri_phys_footprint,
+                              "diskReadBytes": usage.ri_diskio_bytesread,
+                              "diskWrittenBytes": usage.ri_diskio_byteswritten,
                               "lifetimePeakPhysicalFootprintBytes": usage.ri_lifetime_max_phys_footprint]
 print(String(data: try JSONSerialization.data(withJSONObject: result, options: .sortedKeys), encoding: .utf8)!)
